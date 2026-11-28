@@ -30,6 +30,9 @@ pub(crate) struct Ctx<'a> {
     pub encoders: &'a dyn Fn() -> &'a [Encoder],
     /// Whether this ffmpeg can tone-map HDR, asked only when an HDR video comes along.
     pub tonemap: &'a dyn Fn() -> bool,
+    /// Whether this ffmpeg can write WebP (Homebrew's, bundled on macOS, can't), asked
+    /// only when a picture might become one.
+    pub webp: &'a dyn Fn() -> bool,
     pub codec: VideoCodec,
     pub audio_format: AudioFormat,
     pub image_format: ImageFormat,

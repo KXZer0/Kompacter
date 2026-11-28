@@ -147,6 +147,8 @@ pub struct Engine {
     encoders: [OnceLock<Vec<Encoder>>; 3],
     /// Whether ffmpeg has the HDR tone-mapping filters, found on first use.
     tonemap: OnceLock<bool>,
+    /// Whether ffmpeg has the WebP encoder (libwebp), found on first use.
+    webp: OnceLock<bool>,
 }
 
 impl Engine {
@@ -155,7 +157,22 @@ impl Engine {
             ff,
             encoders: Default::default(),
             tonemap: OnceLock::new(),
+            webp: OnceLock::new(),
         }
+    }
+
+    /// True when this ffmpeg can write WebP pictures (has libwebp). Checked once, then
+    /// cached. Without it, pictures that would be WebP become JPEGs.
+    pub fn can_encode_webp(&self) -> bool {
+        *self
+            .webp
+            .get_or_init(|| ffmpeg::has_encoder(&self.ff, "libwebp"))
+    }
+
+    /// Tests: behave as if this ffmpeg had no WebP encoder (like Homebrew's).
+    #[doc(hidden)]
+    pub fn pretend_no_webp(&self) {
+        let _ = self.webp.set(false);
     }
 
     /// True when HDR videos get tone-mapped to SDR (ffmpeg has `zscale` and `tonemap`).
@@ -511,12 +528,14 @@ impl Engine {
             }
         };
         let tonemap = || self.can_tonemap();
+        let webp = || self.can_encode_webp();
         let ctx = jobs::Ctx {
             ff: &self.ff,
             cancel,
             speed: opts.speed,
             encoders: &encoders,
             tonemap: &tonemap,
+            webp: &webp,
             codec: opts.video_codec,
             audio_format: opts.audio_format,
             image_format: opts.image_format,

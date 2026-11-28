@@ -183,6 +183,24 @@ impl Ffmpeg {
 }
 
 /// Small helper to build argument lists without `.into()` noise.
+/// Whether `ffmpeg -encoders` lists `name` (lines like ` V....D libwebp   libwebp WebP`).
+pub(crate) fn has_encoder(ff: &Ffmpeg, name: &str) -> bool {
+    command(&ff.ffmpeg)
+        .args(["-hide_banner", "-encoders"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| {
+            o.status.success() && lists_encoder(&String::from_utf8_lossy(&o.stdout), name)
+        })
+}
+
+fn lists_encoder(list: &str, name: &str) -> bool {
+    list.lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .any(|n| n == name)
+}
+
 pub(crate) fn args<I, S>(items: I) -> Vec<OsString>
 where
     I: IntoIterator<Item = S>,
@@ -194,4 +212,18 @@ where
 /// Maps a sub-step's 0..1 progress into a slice of the overall bar.
 pub(crate) fn scaled(progress: Progress<'_>, from: f32, to: f32) -> impl FnMut(f32) + '_ {
     move |p| progress(from + (to - from) * p)
+}
+
+#[cfg(test)]
+mod encoder_tests {
+    #[test]
+    fn finds_an_encoder_in_the_list() {
+        let list = "Encoders:\n V..... = Video\n ------\n V....D libwebp   libwebp WebP image\n V....D mjpeg  MJPEG\n";
+        assert!(super::lists_encoder(list, "libwebp"));
+        assert!(super::lists_encoder(list, "mjpeg"));
+        assert!(!super::lists_encoder(
+            "Encoders:\n V....D mjpeg  MJPEG\n",
+            "libwebp"
+        ));
+    }
 }
