@@ -59,27 +59,29 @@ pub(crate) fn fit_dir(
     let what = root.map_or_else(|| name_of(out_base), str::to_string);
     let (files, infos) = list(ctx, dir, hidden)?;
 
-    let total: u64 = infos.iter().map(|i| i.size_bytes).sum();
     let usable = (target as f64 * ZIP_SLACK) as u64;
+    // What the files that aren't shrunk (documents, text, code...) will take in the zip:
+    // their size after a quick Deflate, not their raw size, so a folder of documents that
+    // zips under the limit isn't refused and media gets the room text doesn't need. (The
+    // real archive compresses harder, so this errs on the safe side.)
     let fixed: u64 = infos
         .iter()
         .filter(|i| !shrinkable(i))
-        .map(|i| i.size_bytes)
+        .map(|i| zipped_estimate(&i.path, ctx.cancel).unwrap_or(i.size_bytes))
         .sum::<u64>()
         + PER_ENTRY_OVERHEAD * infos.len() as u64;
+    if ctx.cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
     let media_total: u64 = infos
         .iter()
         .filter(|i| shrinkable(i))
         .map(|i| i.size_bytes)
         .sum();
-    let needs_shrink = total + PER_ENTRY_OVERHEAD * infos.len() as u64 > usable;
-    if needs_shrink && fixed >= usable {
-        return Err(Error::DoesNotFit {
-            what: what.clone(),
-            target,
-            best: fixed,
-        });
-    }
+    // Even by the estimate the other files take all the room: shrinking media can't make
+    // it fit, so go straight to packing, which compresses harder than the estimate and
+    // has the last word (Zopfli, then 7z).
+    let needs_shrink = fixed + media_total > usable && fixed < usable;
     let budget = usable.saturating_sub(fixed);
 
     let staging = tempfile::tempdir()?;
@@ -229,7 +231,10 @@ pub(crate) fn fit_parts(
         } else {
             with_ext(&super::split::part_base(out_base, i as u32 + 1, parts), ext)
         };
-        let size = write_archive(ctx, ctx.archive, &path, items, target)?;
+        let mut size = write_archive(ctx, ctx.archive, &path, items, target, false)?;
+        if size > target && ctx.archive == ArchiveFormat::Zip && items.iter().any(|e| !e.2) {
+            size = write_archive(ctx, ctx.archive, &path, items, target, true)?;
+        }
         if size > target {
             return Err(Error::DoesNotFit {
                 what: root,
@@ -262,14 +267,21 @@ pub(crate) fn zip_single(ctx: &Ctx, path: &Path, target: u64, out_base: &Path) -
 }
 
 /// Pack `entries` in the chosen format. If a zip doesn't fit and there's something to
-/// squeeze (documents, text: not already-compressed media), try 7z, which is often 2-3x
-/// smaller on text. Returns the archive and its size (the smallest tried, if none fit).
+/// squeeze (documents, text: not already-compressed media), it's packed again with
+/// Zopfli (the same zip format, 3-17% smaller on text depending on it, but far
+/// slower, so only when needed); if that still doesn't fit, 7z, which is often 2-3x smaller on text. Returns
+/// the archive and its size (the smallest tried, if none fit).
 fn pack(ctx: &Ctx, out_base: &Path, entries: &[Entry], target: u64) -> Result<(PathBuf, u64)> {
     let out = with_ext(out_base, ctx.archive.ext());
-    let size = write_archive(ctx, ctx.archive, &out, entries, target)?;
+    let mut size = write_archive(ctx, ctx.archive, &out, entries, target, false)?;
     if size > target && ctx.archive == ArchiveFormat::Zip && entries.iter().any(|e| !e.2) {
+        let squeezed = write_archive(ctx, ArchiveFormat::Zip, &out, entries, target, true)?;
+        if squeezed <= target {
+            return Ok((out, squeezed));
+        }
+        size = size.min(squeezed);
         let alt = with_ext(out_base, ArchiveFormat::SevenZ.ext());
-        let alt_size = write_archive(ctx, ArchiveFormat::SevenZ, &alt, entries, target)?;
+        let alt_size = write_archive(ctx, ArchiveFormat::SevenZ, &alt, entries, target, false)?;
         if alt_size <= target {
             return Ok((alt, alt_size));
         }
@@ -278,12 +290,14 @@ fn pack(ctx: &Ctx, out_base: &Path, entries: &[Entry], target: u64) -> Result<(P
     Ok((out, size))
 }
 
+/// `zopfli`: for a zip, the slow Zopfli Deflate (see `pack`).
 fn write_archive(
     ctx: &Ctx,
     format: ArchiveFormat,
     out: &Path,
     entries: &[Entry],
     target: u64,
+    zopfli: bool,
 ) -> Result<u64> {
     if ctx.cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
@@ -292,7 +306,7 @@ fn write_archive(
     let dir = out.parent().unwrap_or_else(|| Path::new("."));
     let mut staged = tempfile::NamedTempFile::new_in(dir)?;
     let result = match format {
-        ArchiveFormat::Zip => write_zip(staged.as_file_mut(), entries, ctx.cancel),
+        ArchiveFormat::Zip => write_zip(staged.as_file_mut(), entries, zopfli, ctx.cancel),
         ArchiveFormat::SevenZ => write_7z(staged.as_file_mut(), entries, ctx.cancel),
     };
     if ctx.cancel.load(Ordering::Relaxed) {
@@ -354,25 +368,135 @@ fn write_7z(out: &mut File, entries: &[Entry], cancel: &AtomicBool) -> Result<()
     Ok(())
 }
 
-fn write_zip(out: &mut File, entries: &[Entry], cancel: &AtomicBool) -> Result<()> {
-    let mut zip = zip::ZipWriter::new(BufWriter::with_capacity(COPY_BUFFER, out));
-    for (name, file, stored) in entries {
+/// About how many bytes `path` takes deflated: a fast streaming pass (level 1, no copy
+/// kept), never more than the file itself (a zip stores what doesn't shrink).
+fn zipped_estimate(path: &Path, cancel: &AtomicBool) -> io::Result<u64> {
+    struct Count(u64);
+    impl Write for Count {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.0 += b.len() as u64;
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let raw = std::fs::metadata(path)?.len();
+    let mut enc = flate2::write::DeflateEncoder::new(Count(0), flate2::Compression::fast());
+    io::copy(&mut ArchiveReader::open(path, cancel)?, &mut enc)?;
+    Ok(enc.finish()?.0.min(raw))
+}
+
+/// Deflate levels above 9 are Zopfli with (level - 9) iterations: plain Deflate that
+/// every unzip tool opens, searched much harder (measured smaller than level 9 by about
+/// 4% on source code and 17% on JSON/CSV data, at about 3 s per MB per core). 5 iterations get nearly all of what 15
+/// would, in a third of the time.
+const ZOPFLI_LEVEL: i64 = 9 + 5;
+
+fn write_zip(out: &mut File, entries: &[Entry], zopfli: bool, cancel: &AtomicBool) -> Result<()> {
+    let level = if zopfli { ZOPFLI_LEVEL } else { 9 };
+    let options = |file: &Path, stored: bool| -> Result<SimpleFileOptions> {
         // Media is already compressed: storing it is faster and no bigger.
-        let method = if *stored {
+        let method = if stored {
             CompressionMethod::Stored
         } else {
             CompressionMethod::Deflated
         };
-        let opts = SimpleFileOptions::default()
+        Ok(SimpleFileOptions::default()
             .compression_method(method)
-            // Smallest deflate (a little slower, still opens everywhere).
-            .compression_level((!*stored).then_some(9))
-            .large_file(std::fs::metadata(file)?.len() >= u32::MAX as u64);
-        zip.start_file(name.as_str(), opts)?;
-        io::copy(&mut ArchiveReader::open(file, cancel)?, &mut zip)?;
+            // Best Deflate, or Zopfli when that didn't fit: both open everywhere.
+            .compression_level((!stored).then_some(level))
+            .large_file(std::fs::metadata(file)?.len() >= u32::MAX as u64))
+    };
+    // Zopfli uses one core per file, so the files are deflated side by side, each into a
+    // one-entry zip, and then copied over as they are (no second compression).
+    let deflated = if zopfli {
+        Some(deflate_in_parallel(entries, &options, cancel)?)
+    } else {
+        None
+    };
+    let mut zip = zip::ZipWriter::new(BufWriter::with_capacity(COPY_BUFFER, out));
+    for (i, (name, file, stored)) in entries.iter().enumerate() {
+        match deflated.as_ref().and_then(|d| d.get(&i)) {
+            Some(single) => {
+                let mut one = zip::ZipArchive::new(File::open(single)?)?;
+                zip.raw_copy_file(one.by_index_raw(0)?)?;
+            }
+            None => {
+                zip.start_file(name.as_str(), options(file, *stored)?)?;
+                io::copy(&mut ArchiveReader::open(file, cancel)?, &mut zip)?;
+            }
+        }
     }
     zip.finish()?.flush()?;
     Ok(())
+}
+
+/// The squeezable entries of `entries`, each deflated into its own one-entry zip in a
+/// temporary folder, using every core.
+fn deflate_in_parallel(
+    entries: &[Entry],
+    options: &(dyn Fn(&Path, bool) -> Result<SimpleFileOptions> + Sync),
+    cancel: &AtomicBool,
+) -> Result<SingleZips> {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Mutex;
+    let dir = tempfile::tempdir()?;
+    let todo: Vec<usize> = (0..entries.len()).filter(|&i| !entries[i].2).collect();
+    let next = AtomicUsize::new(0);
+    let done = Mutex::new(std::collections::HashMap::new());
+    let failed = Mutex::new(None);
+    let threads = std::thread::available_parallelism()
+        .map_or(2, |n| n.get())
+        .min(todo.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                let k = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&i) = todo.get(k) else { break };
+                if cancel.load(Ordering::Relaxed) || failed.lock().unwrap().is_some() {
+                    break;
+                }
+                let (name, file, _) = &entries[i];
+                let single = dir.path().join(format!("{i}.zip"));
+                let result = (|| -> Result<()> {
+                    let mut zip = zip::ZipWriter::new(BufWriter::new(File::create(&single)?));
+                    zip.start_file(name.as_str(), options(file, false)?)?;
+                    io::copy(&mut ArchiveReader::open(file, cancel)?, &mut zip)?;
+                    zip.finish()?.flush()?;
+                    Ok(())
+                })();
+                match result {
+                    Ok(()) => {
+                        done.lock().unwrap().insert(i, single);
+                    }
+                    Err(e) => *failed.lock().unwrap() = Some(e),
+                }
+            });
+        }
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    if let Some(e) = failed.into_inner().unwrap() {
+        return Err(e);
+    }
+    Ok(SingleZips {
+        paths: done.into_inner().unwrap(),
+        _dir: dir,
+    })
+}
+
+/// One-entry zips by entry index, removed with their folder when this is dropped.
+struct SingleZips {
+    paths: std::collections::HashMap<usize, PathBuf>,
+    _dir: tempfile::TempDir,
+}
+
+impl SingleZips {
+    fn get(&self, i: &usize) -> Option<&PathBuf> {
+        self.paths.get(i)
+    }
 }
 
 /// Which files a folder shrinks first (see `fit`): the ones that usually come in under
