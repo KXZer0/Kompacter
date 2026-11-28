@@ -59,7 +59,7 @@ Until the macOS builds are notarized, macOS blocks the first start: right-click 
 - **Compression preference:** Compatibility (H.264, MP3, JPEG, Zip: plays everywhere, fastest), Balanced (the default: the most detail that still plays almost everywhere, H.264 with MP3 or Opus and pictures in their best fitting format), or Quality (AV1, Opus, WebP and 7z with slower encoder settings: the most detail per MB, for newer devices). GPU encoding and GPU drawing are separate switches. Any output format can be pinned instead of left on Automatic.
 - **Trim + compress** with live size and quality estimates while you drag the handles.
 - Videos are checked after encoding, so a result always plays and is always under the limit. A video that already fits is left untouched; one in a container chat apps dislike (MOV, MKV, WebM) is repackaged to MP4 without re-encoding.
-- Pictures keep their colour profile (Display P3 screenshots, phone photos), their orientation and their transparency. HDR pictures are tone-mapped. iPhone HEIC and AVIF photos become JPEGs (or WebP with the Quality preference) that fit.
+- Pictures keep their colour profile (Display P3 screenshots, phone photos), their orientation and their transparency. HDR pictures and videos (phone HLG, HDR10) are tone-mapped to ordinary colours on every platform, with zimg where ffmpeg has it and the same curve from a colour table where it doesn't (Homebrew's ffmpeg on macOS). iPhone HEIC and AVIF photos become JPEGs (or WebP with the Quality preference) that fit.
 - Animated GIFs stay GIFs, and animated PNG and WebP become GIFs, so they autoplay in every chat app.
 - Folders: shrinks every video, picture, document and model inside, then zips (several zips that each fit, if one can't).
 - Documents (PDF, Word, PowerPoint, Excel, EPUB, CBZ) and 3D models (glTF/GLB) stay documents and models: only the pictures and textures inside are shrunk.
@@ -135,7 +135,7 @@ Linux builds need the fontconfig headers (`sudo apt install libfontconfig-dev` o
 
 Copyright (C) 2026 LS. Kompacter is free software under the [GNU Affero General Public License, version 3](LICENSE) (AGPL-3.0). Kompacter calls ffmpeg as a separate program; ffmpeg has its own LGPL/GPL license.
 
-GIFs are made with [gifski](https://gif.ski) (AGPL-3.0-or-later) and its libimagequant (GPL-3.0-or-later), built into Kompacter.
+GIFs are made with [gifski](https://gif.ski) (AGPL-3.0-or-later) and its libimagequant (GPL-3.0-or-later), built into Kompacter. JPEGs and WebPs are encoded in Kompacter with [zenjpeg](https://github.com/imazen/zenjpeg) and [zenwebp](https://github.com/imazen/zenwebp) (AGPL-3.0-only, or a commercial license), so every platform makes the same pictures whatever its ffmpeg was built with. On macOS the app uses the [mimalloc](https://github.com/microsoft/mimalloc) allocator (MIT).
 
 The window is drawn with [Slint](https://slint.dev), used under its royalty-free license.
 
