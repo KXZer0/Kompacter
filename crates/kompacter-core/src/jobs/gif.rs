@@ -145,7 +145,7 @@ fn encode(
     let limit = trim.map_or_else(String::new, |t| format!("trim=end={:.6},", t.len()));
     // After the frame rate and the scale: far fewer pixels to tone-map at GIF sizes.
     let tone = if tonemap {
-        format!("{},", hdr::TONEMAP)
+        format!("{},", hdr::tonemap(info.video.as_ref().and_then(|v| v.hdr)))
     } else {
         String::new()
     };

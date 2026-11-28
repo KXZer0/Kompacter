@@ -2,14 +2,16 @@
 //! smaller resolutions. HEIC/HEIF and AVIF are first decoded to PNG so ffmpeg can
 //! assemble the tiles and apply the container orientation.
 //!
-//! ffmpeg decodes, turns, scales and tone-maps; JPEGs are then encoded here with
-//! zenjpeg (a pure-Rust encoder grown from jpegli: adaptive quantisation, trellis,
-//! progressive scans), which at the higher qualities most photos land on needs fewer
-//! bytes than ffmpeg's mjpeg for the same look. Each size is decoded once and encoded
-//! at every quality from memory.
+//! ffmpeg decodes, turns, scales and tone-maps; the result is then encoded here, the
+//! same on every platform whatever its ffmpeg was built with: JPEGs with zenjpeg (a
+//! pure-Rust encoder grown from jpegli: adaptive quantisation, trellis, progressive
+//! scans), which at the higher qualities most photos land on needs fewer bytes than
+//! ffmpeg's mjpeg for the same look, and WebPs with zenwebp (pure Rust, libwebp's
+//! format and tools). Each size is decoded once and encoded at every quality from
+//! memory.
 //!
-//! Colour is kept rather than refused: ffmpeg's WebP encoder drops ICC profiles, so the
-//! source's profile is read here and written back into the result. HDR stills are
+//! Colour is kept rather than refused: the source's ICC profile is read here and
+//! written into the result. HDR stills are
 //! tone-mapped to SDR when this ffmpeg can. Animated PNG/WebP become GIFs, which
 //! autoplay everywhere they're posted, through the same pipeline as clips; when no GIF
 //! fits, their first frame is compressed as a still.
@@ -21,9 +23,10 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
+use zenwebp::{EncodeRequest, LosslessConfig, LossyConfig};
 
 use super::video::can_retry;
-use super::{file_size, name_of, with_ext, Ctx};
+use super::{name_of, with_ext, Ctx};
 use crate::error::{Error, Result};
 use crate::ffmpeg::{args, command, Progress};
 use crate::hdr;
@@ -38,8 +41,10 @@ const SCALES: [f64; 5] = [1.0, 0.75, 0.5, 0.35, 0.25];
 const JPEG_TOP: u8 = 92;
 const JPEG_FLOOR: u8 = 45;
 const JPEG_LAST_FLOOR: u8 = 25;
-/// libwebp `-quality` (higher is better).
-const WEBP_Q: [u32; 4] = [85, 70, 55, 40];
+/// WebP qualities (libwebp's scale), searched the same way.
+const WEBP_TOP: u8 = 85;
+const WEBP_FLOOR: u8 = 40;
+const WEBP_LAST_FLOOR: u8 = 25;
 /// Largest ICC profile carried over. Real ones are a few KiB.
 const MAX_ICC: u64 = 4 << 20;
 /// ICC bytes per JPEG APP2 segment: 65535 minus the length, id and sequence bytes.
@@ -159,110 +164,88 @@ fn encode_still(
     // Tone-mapped pixels are plain BT.709 now, which the old profile doesn't describe.
     let icc = source.icc.as_deref().filter(|_| !tonemap);
 
-    // WebP for transparency or when chosen, if this ffmpeg can write it; otherwise JPEG,
-    // with transparent areas put on white (not left to whatever colour they hide).
-    let webp_ok = (ctx.webp)();
-    let webp = webp_ok && (info.has_alpha || ctx.image_format == ImageFormat::Webp);
-    let flatten = info.has_alpha && !webp;
+    // WebP for transparency or when chosen, JPEG otherwise.
+    let alpha = info.has_alpha;
+    let webp = alpha || ctx.image_format == ImageFormat::Webp;
     let out = with_ext(out_base, if webp { "webp" } else { "jpg" });
     let tmp = tempfile::tempdir_in(out.parent().unwrap_or_else(|| Path::new(".")))?;
+    let candidate = tmp.path().join(out.file_name().unwrap_or_default());
     let mut smallest = info.size_bytes;
+    let keep = |data: &[u8], path: &Path| -> Result<PathBuf> {
+        std::fs::write(&candidate, data)?;
+        if ctx.cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        std::fs::rename(&candidate, path)?;
+        Ok(path.to_path_buf())
+    };
 
     // Native-sized 8-bit RGB can pass through WebP's lossless mode without a size
-    // change or chroma subsampling. Its ICC profile is written back afterwards.
+    // change or chroma subsampling. Not tried when it would have to be under a third of
+    // the source (lossless WebP saves a quarter to a half on a PNG): a photo never gets
+    // there, and the attempt is the slowest and biggest encode of the job.
+    let mut native = None;
     if try_webp_native
-        && webp_ok
+        && info.size_bytes <= target.saturating_mul(3)
         && !tonemap
         && ctx.image_format == ImageFormat::Auto
-        && !info.has_alpha
+        && !alpha
         && v.pix_fmt == "rgb24"
         && base_scale == 1.0
     {
-        let candidate = tmp.path().join("native.webp");
-        let mut a = still_args(info, turn, None, false, false);
-        a.extend(args([
-            "-c:v",
-            "libwebp",
-            "-pix_fmt",
-            "bgra",
-            "-lossless",
-            "1",
-            "-compression_level",
-            "6",
-        ]));
-        a.push(candidate.clone().into());
-        ctx.ff.run(&a, 0.0, &mut |_| {}, ctx.cancel)?;
-        let size = finish(&candidate, icc, true)?;
-        if size <= target {
-            let lossless = with_ext(out_base, "webp");
-            if ctx.cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            std::fs::rename(&candidate, &lossless)?;
+        let rgb = frame(ctx, info, turn, (w, h), false, false, false)?;
+        let lossless = with_icc(encode_webp_lossless(&rgb, (w, h), ctx.cancel)?, icc, true);
+        if lossless.len() as u64 <= target {
+            let path = keep(&lossless, &with_ext(out_base, "webp"))?;
             progress(1.0);
-            return Ok(lossless);
+            return Ok(path);
         }
-        smallest = smallest.min(size);
+        smallest = smallest.min(lossless.len() as u64);
+        native = Some(rgb);
     }
 
-    let candidate = tmp.path().join(out.file_name().unwrap_or_default());
-    let mut attempted = 0;
+    // Resolution takes priority so detail such as small text remains legible: each
+    // size gets the highest quality that fits, down to a floor. Only the last size goes
+    // below it; before that, a smaller picture looks better than a blockier big one. A
+    // smaller resolution's high-quality encode can be larger than a bigger one's
+    // low-quality encode, so a miss never skips another resolution.
     let mut previous = None;
-
-    // Resolution takes priority so detail such as small text remains legible.
-    // The first fitting quality within a resolution is its best. A smaller
-    // resolution's high-quality encode can be larger than a bigger one's
-    // low-quality encode, so never use a miss to skip another resolution.
     for (i, scale) in SCALES.into_iter().enumerate() {
         let size = dimensions(w, h, base_scale * scale);
         if previous == Some(size) {
             continue;
         }
         previous = Some(size);
-        if !webp {
-            // Decoded once at this size (one frame at a time), then encoded from memory.
-            // Only the last size goes below the quality floor; before that, a smaller
-            // picture looks better than a blockier big one.
-            let rgb = rgb_frame(ctx, info, turn, size, tonemap, flatten)?;
-            let smaller = SCALES[i + 1..]
-                .iter()
-                .any(|&s| dimensions(w, h, base_scale * s) != size);
-            let floor = if smaller { JPEG_FLOOR } else { JPEG_LAST_FLOOR };
-            match best_jpeg(&rgb, size, floor, icc, target, ctx.cancel)? {
-                Ok(jpeg) => {
-                    std::fs::write(&candidate, jpeg)?;
-                    if ctx.cancel.load(Ordering::Relaxed) {
-                        return Err(Error::Cancelled);
-                    }
-                    std::fs::rename(&candidate, &out)?;
-                    progress(1.0);
-                    return Ok(out);
-                }
-                Err(bytes) => smallest = smallest.min(bytes),
-            }
-            progress((i + 1) as f32 / (SCALES.len() + 1) as f32);
-            continue;
-        }
-        for quality in WEBP_Q {
-            let mut a = still_args(info, turn, Some(size), tonemap, flatten);
-            a.extend(args(["-c:v", "libwebp", "-quality"]));
-            a.push(quality.to_string().into());
-            a.push(candidate.clone().into());
-            ctx.ff.run(&a, 0.0, &mut |_| {}, ctx.cancel)?;
-            // Measured with the profile in, since it's part of what gets uploaded.
-            let bytes = finish(&candidate, icc, webp)?;
-            if bytes <= target {
-                if ctx.cancel.load(Ordering::Relaxed) {
-                    return Err(Error::Cancelled);
-                }
-                std::fs::rename(&candidate, &out)?;
+        // Decoded once at this size (one frame at a time), then encoded from memory.
+        let pixels = match native.take() {
+            Some(rgb) if size == (w, h) => rgb,
+            _ => frame(ctx, info, turn, size, true, tonemap, alpha)?,
+        };
+        let last = SCALES[i + 1..]
+            .iter()
+            .all(|&s| dimensions(w, h, base_scale * s) == size);
+        let found = if webp {
+            let floor = if last { WEBP_LAST_FLOOR } else { WEBP_FLOOR };
+            best_quality(WEBP_TOP, floor, target, |q| {
+                let data = encode_webp(&pixels, size, alpha, q, ctx.cancel)?;
+                Ok(with_icc(data, icc, true))
+            })?
+        } else {
+            let floor = if last { JPEG_LAST_FLOOR } else { JPEG_FLOOR };
+            best_quality(JPEG_TOP, floor, target, |q| {
+                let data = encode_jpeg(&pixels, size, f32::from(q), ctx.cancel)?;
+                Ok(with_icc(data, icc, false))
+            })?
+        };
+        match found {
+            Ok(data) => {
+                let path = keep(&data, &out)?;
                 progress(1.0);
-                return Ok(out);
+                return Ok(path);
             }
-            smallest = smallest.min(bytes);
-            attempted += 1;
-            progress(attempted as f32 / (SCALES.len() * WEBP_Q.len() + 1) as f32);
+            Err(bytes) => smallest = smallest.min(bytes),
         }
+        progress((i + 1) as f32 / (SCALES.len() + 1) as f32);
     }
 
     Err(Error::DoesNotFit {
@@ -341,13 +324,11 @@ fn dimensions(w: u32, h: u32, scale: f64) -> (u32, u32) {
     (scaled(w), scaled(h))
 }
 
-/// `flatten`: put transparent pixels on white (for a JPEG of a transparent picture).
 fn still_args(
     info: &MediaInfo,
     turn: Option<&str>,
     size: Option<(u32, u32)>,
     tonemap: bool,
-    flatten: bool,
 ) -> Vec<std::ffi::OsString> {
     let mut a = Vec::new();
     if turn.is_some() {
@@ -357,20 +338,13 @@ fn still_args(
     a.extend(args(["-frames:v", "1"]));
     let mut filters = Vec::new();
     if tonemap {
-        filters.push(hdr::TONEMAP.to_owned());
+        filters.push(hdr::tonemap(info.video.as_ref().and_then(|v| v.hdr)));
     }
     if let Some(t) = turn {
         filters.push(t.to_owned());
     }
     if let Some((w, h)) = size {
         filters.push(format!("scale={w}:{h}:flags=lanczos"));
-    }
-    if flatten {
-        filters.push(
-            "split[pic][bg];[bg]drawbox=x=0:y=0:w=iw:h=ih:color=white@1:t=fill[white];\
-             [white][pic]overlay=format=auto"
-                .to_owned(),
-        );
     }
     if !filters.is_empty() {
         a.push("-vf".into());
@@ -379,19 +353,21 @@ fn still_args(
     a
 }
 
-/// The picture upright at `size` as packed 8-bit RGB, straight from ffmpeg's stdout
-/// (`flatten`: transparent pixels on white, see `still_args`).
-fn rgb_frame(
+/// The picture upright as packed 8-bit RGB (RGBA with `alpha`), straight from ffmpeg's
+/// stdout: scaled to `size`, or `size` already when not `scaled`.
+fn frame(
     ctx: &Ctx,
     info: &MediaInfo,
     turn: Option<&str>,
     (w, h): (u32, u32),
+    scaled: bool,
     tonemap: bool,
-    flatten: bool,
+    alpha: bool,
 ) -> Result<Vec<u8>> {
-    let mut a = still_args(info, turn, Some((w, h)), tonemap, flatten);
-    a.extend(args(["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]));
-    let len = w as usize * h as usize * 3;
+    let mut a = still_args(info, turn, scaled.then_some((w, h)), tonemap);
+    let (pix_fmt, channels) = if alpha { ("rgba", 4) } else { ("rgb24", 3) };
+    a.extend(args(["-f", "rawvideo", "-pix_fmt", pix_fmt, "pipe:1"]));
+    let len = w as usize * h as usize * channels;
     let pixels = ctx.ff.stream(&a, ctx.cancel, |out| {
         let mut pixels = Vec::with_capacity(len);
         // One byte more than a frame, to see the output end.
@@ -407,34 +383,26 @@ fn rgb_frame(
     Ok(pixels)
 }
 
-/// The best JPEG of `rgb` that fits `target` with the profile in: the highest quality
-/// from `JPEG_TOP` down to `floor`, found by bisection (the size grows with quality).
-/// `Err` is the size at `floor` when not even that fits.
-fn best_jpeg(
-    rgb: &[u8],
-    size: (u32, u32),
+/// The highest quality from `top` down to `floor` whose encode fits `target`, found by
+/// bisection (the size grows with quality). `Err` is the size at `floor` when not even
+/// that fits.
+fn best_quality(
+    top: u8,
     floor: u8,
-    icc: Option<&[u8]>,
     target: u64,
-    cancel: &AtomicBool,
+    mut encode: impl FnMut(u8) -> Result<Vec<u8>>,
 ) -> Result<std::result::Result<Vec<u8>, u64>> {
-    let encode = |quality: u8| -> Result<Vec<u8>> {
-        let jpeg = encode_jpeg(rgb, size, f32::from(quality), cancel)?;
-        Ok(icc
-            .and_then(|icc| jpeg_with_icc(&jpeg, icc))
-            .unwrap_or(jpeg))
-    };
     let mut best = encode(floor)?;
     if best.len() as u64 > target {
         return Ok(Err(best.len() as u64));
     }
     // `fits` fits; `over` is the lowest quality known not to (or one past the top).
-    let (mut fits, mut over) = (floor, JPEG_TOP + 1);
+    let (mut fits, mut over) = (floor, top + 1);
     while over - fits > 1 {
         let mid = fits + (over - fits) / 2;
-        let jpeg = encode(mid)?;
-        if jpeg.len() as u64 <= target {
-            (fits, best) = (mid, jpeg);
+        let data = encode(mid)?;
+        if data.len() as u64 <= target {
+            (fits, best) = (mid, data);
         } else {
             over = mid;
         }
@@ -459,13 +427,47 @@ fn encode_jpeg(
             encoder.push_packed(rgb, Stop(cancel))?;
             encoder.finish()
         });
-    encoded.map_err(|err| {
-        if cancel.load(Ordering::Relaxed) {
-            Error::Cancelled
-        } else {
-            Error::Unsupported(format!("JPEG encoder: {err}"))
-        }
-    })
+    encoded.map_err(|err| encoder_error("JPEG", err, cancel))
+}
+
+/// One lossy WebP of packed 8-bit sRGB `pixels` (RGBA with `alpha`, its transparency
+/// kept losslessly), at libwebp's default effort.
+fn encode_webp(
+    pixels: &[u8],
+    (w, h): (u32, u32),
+    alpha: bool,
+    quality: u8,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>> {
+    let config = LossyConfig::new().with_quality(f32::from(quality));
+    let layout = if alpha {
+        zenwebp::PixelLayout::Rgba8
+    } else {
+        zenwebp::PixelLayout::Rgb8
+    };
+    let stop = Stop(cancel);
+    EncodeRequest::lossy(&config, pixels, layout, w, h)
+        .with_stop(&stop)
+        .encode()
+        .map_err(|err| encoder_error("WebP", err, cancel))
+}
+
+/// A lossless WebP of packed 8-bit RGB, at the highest effort.
+fn encode_webp_lossless(rgb: &[u8], (w, h): (u32, u32), cancel: &AtomicBool) -> Result<Vec<u8>> {
+    let config = LosslessConfig::new().with_method(6);
+    let stop = Stop(cancel);
+    EncodeRequest::lossless(&config, rgb, zenwebp::PixelLayout::Rgb8, w, h)
+        .with_stop(&stop)
+        .encode()
+        .map_err(|err| encoder_error("WebP", err, cancel))
+}
+
+fn encoder_error(format: &str, err: impl std::fmt::Display, cancel: &AtomicBool) -> Error {
+    if cancel.load(Ordering::Relaxed) {
+        Error::Cancelled
+    } else {
+        Error::Unsupported(format!("{format} encoder: {err}"))
+    }
 }
 
 /// Lets the JPEG encoder notice a cancelled job between rows.
@@ -483,19 +485,16 @@ impl enough::Stop for Stop<'_> {
 
 /// Writes the source's ICC profile into an encoded WebP or JPEG (unless the encoder
 /// already kept it) and returns the final size.
-fn finish(path: &Path, icc: Option<&[u8]>, webp: bool) -> Result<u64> {
-    if let Some(icc) = icc {
-        let data = std::fs::read(path)?;
-        let tagged = if webp {
+/// `data` with the source's profile in, when it has one (and the file can take it).
+fn with_icc(data: Vec<u8>, icc: Option<&[u8]>, webp: bool) -> Vec<u8> {
+    let tagged = icc.and_then(|icc| {
+        if webp {
             webp_with_icc(&data, icc)
         } else {
             jpeg_with_icc(&data, icc)
-        };
-        if let Some(tagged) = tagged {
-            std::fs::write(path, tagged)?;
         }
-    }
-    file_size(path)
+    });
+    tagged.unwrap_or(data)
 }
 
 /// The WebP with `icc` in an ICCP chunk. A simple (VP8/VP8L) file becomes the
@@ -1025,31 +1024,65 @@ mod tests {
     }
 
     #[test]
-    fn best_jpeg_is_the_highest_quality_that_fits() {
+    fn best_quality_is_the_highest_that_fits() {
         let (w, h) = (64u32, 48u32);
         let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i * 37 % 253) as u8).collect();
         let stop = AtomicBool::new(false);
-        let size_at = |q: u8| {
-            encode_jpeg(&rgb, (w, h), f32::from(q), &stop)
-                .unwrap()
-                .len() as u64
-        };
         let icc = [7; 100];
-        let with_icc = |q: u8| size_at(q) + 100 + 18;
+        let jpeg = |q: u8, icc: Option<&[u8]>| -> Result<Vec<u8>> {
+            Ok(with_icc(
+                encode_jpeg(&rgb, (w, h), f32::from(q), &stop)?,
+                icc,
+                false,
+            ))
+        };
+        let size_at = |q: u8| jpeg(q, None).unwrap().len() as u64;
+        let with_icc_at = |q: u8| size_at(q) + 100 + 18;
         // Room for quality 70 exactly: that or a step above it with the same size.
-        let target = with_icc(70);
-        let best = best_jpeg(&rgb, (w, h), JPEG_FLOOR, Some(&icc), target, &stop)
+        let target = with_icc_at(70);
+        let best = best_quality(JPEG_TOP, JPEG_FLOOR, target, |q| jpeg(q, Some(&icc)))
             .unwrap()
             .unwrap();
         assert!(best.len() as u64 <= target);
-        assert!(best.len() as u64 >= with_icc(69).min(target));
+        assert!(best.len() as u64 >= with_icc_at(69).min(target));
         assert!(jpeg_with_icc(&best, &icc).is_none(), "profile is in");
         // Not even the floor fits: its size comes back.
-        let tiny = best_jpeg(&rgb, (w, h), JPEG_FLOOR, None, 10, &stop).unwrap();
+        let tiny = best_quality(JPEG_TOP, JPEG_FLOOR, 10, |q| jpeg(q, None)).unwrap();
         assert_eq!(tiny, Err(size_at(JPEG_FLOOR)));
         // Everything fits: the top quality.
-        let all = best_jpeg(&rgb, (w, h), JPEG_FLOOR, None, u64::MAX, &stop).unwrap();
+        let all = best_quality(JPEG_TOP, JPEG_FLOOR, u64::MAX, |q| jpeg(q, None)).unwrap();
         assert_eq!(all.unwrap().len() as u64, size_at(JPEG_TOP));
+    }
+
+    #[test]
+    fn webp_keeps_transparency_and_stops_when_cancelled() {
+        let (w, h) = (37u32, 21u32);
+        let rgba: Vec<u8> = (0..w * h * 4)
+            .map(|i| {
+                if i % 4 == 3 {
+                    (i % 2 * 255) as u8
+                } else {
+                    (i * 7 % 251) as u8
+                }
+            })
+            .collect();
+        let stop = AtomicBool::new(false);
+        for quality in [WEBP_TOP, WEBP_FLOOR, WEBP_LAST_FLOOR] {
+            let webp = encode_webp(&rgba, (w, h), true, quality, &stop).unwrap();
+            assert_eq!(&webp[..4], b"RIFF");
+            assert_eq!(&webp[8..12], b"WEBP");
+            // Extended format with an alpha chunk.
+            assert!(webp.windows(4).any(|c| c == b"ALPH"), "no alpha chunk");
+            // Our profile goes in afterwards.
+            assert!(webp_with_icc(&webp, b"icc").is_some());
+        }
+        let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let opaque = encode_webp(&rgb, (w, h), false, WEBP_TOP, &stop).unwrap();
+        assert!(!opaque.windows(4).any(|c| c == b"ALPH"));
+        let lossless = encode_webp_lossless(&rgb, (w, h), &stop).unwrap();
+        assert!(lossless.windows(4).any(|c| c == b"VP8L"));
+        let cancelled = encode_webp(&rgba, (w, h), true, 80, &AtomicBool::new(true));
+        assert!(matches!(cancelled, Err(Error::Cancelled)), "{cancelled:?}");
     }
 
     #[test]

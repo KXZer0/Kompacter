@@ -25,6 +25,8 @@ pub use error::{Error, Result};
 pub use ffmpeg::Ffmpeg;
 pub use formats::{ArchiveFormat, AudioFormat, CompressionPreference, ImageFormat, VideoCodec};
 pub use gpu::Encoder;
+#[doc(hidden)]
+pub use hdr::use_colour_tables;
 pub use jobs::split::MAX_PARTS;
 pub use plan::{Quality, Trim, VideoPlan};
 pub use probe::{Hdr, MediaInfo, MediaKind};
@@ -147,8 +149,6 @@ pub struct Engine {
     encoders: [OnceLock<Vec<Encoder>>; 3],
     /// Whether ffmpeg has the HDR tone-mapping filters, found on first use.
     tonemap: OnceLock<bool>,
-    /// Whether ffmpeg has the WebP encoder (libwebp), found on first use.
-    webp: OnceLock<bool>,
 }
 
 impl Engine {
@@ -157,22 +157,7 @@ impl Engine {
             ff,
             encoders: Default::default(),
             tonemap: OnceLock::new(),
-            webp: OnceLock::new(),
         }
-    }
-
-    /// True when this ffmpeg can write WebP pictures (has libwebp). Checked once, then
-    /// cached. Without it, pictures that would be WebP become JPEGs.
-    pub fn can_encode_webp(&self) -> bool {
-        *self
-            .webp
-            .get_or_init(|| ffmpeg::has_encoder(&self.ff, "libwebp"))
-    }
-
-    /// Tests: behave as if this ffmpeg had no WebP encoder (like Homebrew's).
-    #[doc(hidden)]
-    pub fn pretend_no_webp(&self) {
-        let _ = self.webp.set(false);
     }
 
     /// True when HDR videos get tone-mapped to SDR (ffmpeg has `zscale` and `tonemap`).
@@ -235,15 +220,15 @@ impl Engine {
     fn with_preview_tonemap<T>(
         &self,
         info: &MediaInfo,
-        mut make: impl FnMut(bool) -> Result<T>,
+        mut make: impl FnMut(Option<Hdr>) -> Result<T>,
     ) -> Result<T> {
-        let hdr = info.video.as_ref().is_some_and(|v| v.hdr.is_some());
-        if !hdr || !self.can_tonemap() {
-            return make(false);
+        let hdr = info.video.as_ref().and_then(|v| v.hdr);
+        if hdr.is_none() || !self.can_tonemap() {
+            return make(None);
         }
-        match make(true) {
+        match make(hdr) {
             Err(Error::Cancelled) => Err(Error::Cancelled),
-            Err(_) => make(false),
+            Err(_) => make(None),
             ok => ok,
         }
     }
@@ -253,16 +238,16 @@ impl Engine {
     fn stream_preview_tonemap(
         &self,
         info: &MediaInfo,
-        mut run: impl FnMut(bool, &mut bool) -> Result<()>,
+        mut run: impl FnMut(Option<Hdr>, &mut bool) -> Result<()>,
     ) -> Result<()> {
-        let hdr = info.video.as_ref().is_some_and(|v| v.hdr.is_some());
-        if !hdr || !self.can_tonemap() {
-            return run(false, &mut false);
+        let hdr = info.video.as_ref().and_then(|v| v.hdr);
+        if hdr.is_none() || !self.can_tonemap() {
+            return run(None, &mut false);
         }
         let mut delivered = false;
-        match run(true, &mut delivered) {
+        match run(hdr, &mut delivered) {
             Err(Error::Cancelled) => Err(Error::Cancelled),
-            Err(_) if !delivered => run(false, &mut false),
+            Err(_) if !delivered => run(None, &mut false),
             other => other,
         }
     }
@@ -528,14 +513,12 @@ impl Engine {
             }
         };
         let tonemap = || self.can_tonemap();
-        let webp = || self.can_encode_webp();
         let ctx = jobs::Ctx {
             ff: &self.ff,
             cancel,
             speed: opts.speed,
             encoders: &encoders,
             tonemap: &tonemap,
-            webp: &webp,
             codec: opts.video_codec,
             audio_format: opts.audio_format,
             image_format: opts.image_format,

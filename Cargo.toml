@@ -37,9 +37,15 @@ opt-level = 3
 [profile.dev.package.resize]
 opt-level = 3
 
-# Same for the JPEG encoder (zenjpeg) and its SIMD layers: unoptimised, one big
-# picture takes minutes in a debug build.
+# Same for the JPEG and WebP encoders (zenjpeg, zenwebp) and their SIMD layers:
+# unoptimised, one big picture takes minutes in a debug build.
 [profile.dev.package.zenjpeg]
+opt-level = 3
+[profile.dev.package.zenwebp]
+opt-level = 3
+[profile.dev.package.zenyuv]
+opt-level = 3
+[profile.dev.package.garb]
 opt-level = 3
 [profile.dev.package.archmage]
 opt-level = 3

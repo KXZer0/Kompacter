@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::error::{Error, Result};
 use crate::ffmpeg::{args, command, Ffmpeg};
-use crate::probe::VideoStream;
+use crate::probe::{Hdr, VideoStream};
 
 pub(crate) mod scrub;
 
@@ -33,7 +33,7 @@ pub fn thumbnails(
     size: (u32, u32),
     count: u32,
     height: u32,
-    tonemap: bool,
+    tonemap: Option<Hdr>,
     stop: &AtomicBool,
 ) -> Result<Frames> {
     if duration <= 0.0 || count == 0 {
@@ -61,7 +61,7 @@ pub fn frame_at(
     size: (u32, u32),
     t: f64,
     height: u32,
-    tonemap: bool,
+    tonemap: Option<Hdr>,
     stop: &AtomicBool,
 ) -> Result<Frames> {
     let (width, height) = fit_size(size, height)?;
@@ -104,7 +104,7 @@ pub(crate) fn last_frame(
     path: &Path,
     width: u32,
     height: u32,
-    tonemap: bool,
+    tonemap: Option<Hdr>,
     stop: &AtomicBool,
 ) -> Result<Vec<u8>> {
     let scale = scale_filter(width, height, tonemap);
@@ -137,7 +137,7 @@ pub fn play(
     end: f64,
     height: u32,
     fps: f64,
-    tonemap: bool,
+    tonemap: Option<Hdr>,
     stop: &AtomicBool,
     elapsed: &mut dyn FnMut() -> Option<f64>,
     on_frame: &mut dyn FnMut(f64, u32, u32, Vec<u8>) -> bool,
@@ -390,12 +390,11 @@ fn video_output(cmd: &mut Command, filter: &str) {
 
 /// Scale to the preview size; `tonemap` then turns an HDR picture into plain SDR (on the
 /// small frame, so it's cheap), so previews look like the result will.
-fn scale_filter(width: u32, height: u32, tonemap: bool) -> String {
+fn scale_filter(width: u32, height: u32, tonemap: Option<Hdr>) -> String {
     let scale = format!("scale={width}:{height}:flags=fast_bilinear");
-    if tonemap {
-        format!("{scale},{}", crate::hdr::TONEMAP)
-    } else {
-        scale
+    match tonemap {
+        Some(kind) => format!("{scale},{}", crate::hdr::tonemap(Some(kind))),
+        None => scale,
     }
 }
 
@@ -506,8 +505,8 @@ mod tests {
         let Some(ff) = ffmpeg() else { return };
         let (_dir, path) = fixture(&ff);
         let stop = AtomicBool::new(false);
-        let before = frame_at(&ff, &path, (96, 64), 0.875, 64, false, &stop).unwrap();
-        let eof = frame_at(&ff, &path, (96, 64), 1.15, 64, false, &stop).unwrap();
+        let before = frame_at(&ff, &path, (96, 64), 0.875, 64, None, &stop).unwrap();
+        let eof = frame_at(&ff, &path, (96, 64), 1.15, 64, None, &stop).unwrap();
         assert_eq!(before.rgb, eof.rgb);
     }
 
@@ -534,7 +533,7 @@ mod tests {
         assert!(status.success());
         let stop = AtomicBool::new(false);
         let seek = |time| {
-            frame_at(&ff, &path, (96, 64), time, 64, false, &stop)
+            frame_at(&ff, &path, (96, 64), time, 64, None, &stop)
                 .unwrap()
                 .rgb
         };
@@ -575,7 +574,7 @@ mod tests {
                 start,
                 end,
                 64,
-                false,
+                None,
                 &stop,
                 &mut |frame| {
                     frames.push(frame);
@@ -591,7 +590,7 @@ mod tests {
             [0.5, 0.75]
         );
         assert_ne!(nearby[0].pixels, nearby[1].pixels);
-        let seek = frame_at(&ff, &path, (96, 64), 0.5, 64, false, &stop).unwrap();
+        let seek = frame_at(&ff, &path, (96, 64), 0.5, 64, None, &stop).unwrap();
         assert_eq!(nearby[0].pixels, seek.rgb[0]);
         let tail = decode(1.05, 1.15);
         assert_eq!(tail.len(), 1);
@@ -632,7 +631,7 @@ mod tests {
             0.05,
             0.3,
             64,
-            false,
+            None,
             &stop,
             &mut |frame| {
                 frames.push(frame);
@@ -644,7 +643,7 @@ mod tests {
             frames.iter().map(|f| f.time).collect::<Vec<_>>(),
             [0.05, 0.125, 0.375]
         );
-        let last = frame_at(&ff, &input, (96, 64), 0.25, 64, false, &stop).unwrap();
+        let last = frame_at(&ff, &input, (96, 64), 0.25, 64, None, &stop).unwrap();
         assert_eq!(frames[1].pixels, last.rgb[0]);
     }
 
@@ -654,21 +653,11 @@ mod tests {
         let (_dir, path) = fixture(&ff);
         let stop = AtomicBool::new(false);
         let mut delivered = 0;
-        let result = scrub::decode(
-            &ff,
-            &path,
-            (96, 64),
-            0.0,
-            0.9,
-            64,
-            false,
-            &stop,
-            &mut |_| {
-                delivered += 1;
-                stop.store(true, Ordering::Relaxed);
-                true
-            },
-        );
+        let result = scrub::decode(&ff, &path, (96, 64), 0.0, 0.9, 64, None, &stop, &mut |_| {
+            delivered += 1;
+            stop.store(true, Ordering::Relaxed);
+            true
+        });
         assert!(matches!(result, Err(Error::Cancelled)));
         assert_eq!(delivered, 1);
     }
@@ -724,7 +713,7 @@ mod tests {
             0.9,
             64,
             8.0,
-            false,
+            None,
             &AtomicBool::new(false),
             &mut || {
                 polls += 1;

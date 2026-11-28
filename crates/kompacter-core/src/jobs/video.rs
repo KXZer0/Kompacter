@@ -288,7 +288,7 @@ fn filters(v: &VideoStream, plan: &VideoPlan, trim: Option<Trim>, tonemap: bool)
     // Tone-mapping works in 32-bit float per pixel, so it runs on the smaller picture:
     // 4K → 1080p is over twice as fast this way. Scaling the 10-bit HDR first looks the same.
     if tonemap {
-        filters.push(hdr::TONEMAP.into());
+        filters.push(hdr::tonemap(v.hdr));
     }
     // Tight budget: grain and sensor noise eat bits without adding anything, so smooth
     // them lightly first (fast, after scaling). Plenty of bits: leave it untouched.

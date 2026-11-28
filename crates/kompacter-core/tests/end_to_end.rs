@@ -1668,7 +1668,7 @@ fn a_folder_of_text_bigger_than_the_limit_zips_under_it_with_zopfli() {
 }
 
 #[test]
-fn without_webp_a_transparent_picture_becomes_a_jpeg_on_white() {
+fn a_transparent_picture_stays_transparent_as_a_webp() {
     if !have_ffmpeg() {
         return eprintln!("ffmpeg missing, skipping");
     }
@@ -1688,19 +1688,20 @@ fn without_webp_a_transparent_picture_becomes_a_jpeg_on_white() {
         &src,
     );
     let engine = Engine::default();
-    engine.pretend_no_webp();
     let size = std::fs::metadata(&src).unwrap().len();
-    let res = run(&engine, &src, &Options::new(size / 4));
+    // Even when JPEG is preferred: transparency wins.
+    let mut opts = Options::new(size / 4);
+    opts.image_format = kompacter_core::ImageFormat::Jpeg;
+    let res = run(&engine, &src, &opts);
     assert!(res.fits, "{} of {size}", res.output_bytes);
-    assert_eq!(res.path.extension().unwrap(), "jpg");
-    // A transparent pixel came out white, a solid one stayed blue.
+    assert_eq!(res.path.extension().unwrap(), "webp");
     let pixel = |x: u32, y: u32| {
         let out = std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-i"])
             .arg(&res.path)
             .args([
                 "-vf",
-                &format!("format=rgb24,crop=2:2:{x}:{y}"),
+                &format!("format=rgba,crop=2:2:{x}:{y}"),
                 "-frames:v",
                 "1",
                 "-f",
@@ -1709,14 +1710,17 @@ fn without_webp_a_transparent_picture_becomes_a_jpeg_on_white() {
             ])
             .output()
             .unwrap();
-        out.stdout[..3].to_vec()
+        out.stdout[..4].to_vec()
     };
     let (w, h) = {
         let info = engine.probe(&res.path).unwrap().video.unwrap();
         (info.width, info.height)
     };
     let transparent = pixel(w / 8, h / 2);
-    assert!(transparent.iter().all(|&c| c > 200), "{transparent:?}");
+    assert_eq!(transparent[3], 0, "{transparent:?}");
     let solid = pixel(w * 7 / 8, h / 2);
-    assert!(solid[2] > 150 && solid[0] < 100, "{solid:?}");
+    assert!(
+        solid[3] == 255 && solid[2] > 150 && solid[0] < 100,
+        "{solid:?}"
+    );
 }

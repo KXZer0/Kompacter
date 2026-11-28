@@ -30,7 +30,7 @@ pub(crate) fn decode(
     start: f64,
     end: f64,
     height: u32,
-    tonemap: bool,
+    tonemap: Option<crate::probe::Hdr>,
     stop: &AtomicBool,
     on_frame: &mut dyn FnMut(TimedFrame) -> bool,
 ) -> Result<()> {
