@@ -52,9 +52,27 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update
           sudo apt-get install -y ffmpeg libfontconfig-dev xvfb libxkbcommon-x11-0 libegl1 libgl1-mesa-dri
+      # The same ffmpeg the Windows installer ships (BtbN's shared build), from GitHub
+      # rather than Chocolatey, whose feed can be down (it then "succeeds" with nothing).
       - name: Install ffmpeg (Windows)
         if: runner.os == 'Windows'
-        run: choco install ffmpeg -y --no-progress
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $rel = Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } `
+            "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest"
+          $build = $rel.assets | Where-Object { $_.name -match '^ffmpeg-n(\d+)\.(\d+)-latest-win64-gpl-shared-\d+\.\d+\.zip$' } |
+            Sort-Object { [version]($_.name -replace '^ffmpeg-n(\d+\.\d+)-.*$', '$1') } -Descending |
+            Select-Object -First 1
+          if (-not $build) { throw "No stable win64 GPL shared ffmpeg build found" }
+          Invoke-WebRequest $build.browser_download_url -OutFile "$env:RUNNER_TEMP/ffmpeg.zip"
+          Expand-Archive "$env:RUNNER_TEMP/ffmpeg.zip" -DestinationPath "$env:RUNNER_TEMP/ffmpeg"
+          $bin = (Get-ChildItem "$env:RUNNER_TEMP/ffmpeg" -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+          $bin >> $env:GITHUB_PATH
+          $version = & "$bin/ffmpeg.exe" -hide_banner -version
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg doesn't start" }
+          $version | Select-Object -First 1
       - name: Install ffmpeg (macOS)
         if: runner.os == 'macOS'
         env:
