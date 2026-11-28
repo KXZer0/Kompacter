@@ -474,6 +474,21 @@ pub const UI_FONT: &str = if cfg!(windows) {
     ""
 };
 
+/// Called first thing, before any thread starts. glibc raises its mmap and trim
+/// thresholds each time a big buffer is freed (up to 32 and 64 MiB), and from then on
+/// keeps that much free memory at the top of each worker thread's heap, where
+/// `malloc_trim` doesn't reach: after a big picture the idle app stayed 20-30 MB larger,
+/// by a different amount each time. Fixed thresholds stop that: buffers of 1 MiB or more
+/// get mappings of their own, unmapped as soon as they're freed.
+pub fn tune_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: mallopt only sets the allocator's tuning parameters.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 4 << 20);
+    }
+}
+
 /// Hands memory the allocator holds but no longer uses back to the system, after a
 /// compress or when the panel hides. Allocators keep freed memory for reuse, so a big
 /// job would otherwise leave the idle tray app as large as it was at its peak.

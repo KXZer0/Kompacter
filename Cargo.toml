@@ -36,3 +36,16 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.resize]
 opt-level = 3
+
+# Same for the JPEG encoder (zenjpeg) and its SIMD layers: unoptimised, one big
+# picture takes minutes in a debug build.
+[profile.dev.package.zenjpeg]
+opt-level = 3
+[profile.dev.package.archmage]
+opt-level = 3
+[profile.dev.package.magetypes]
+opt-level = 3
+[profile.dev.package.linear-srgb]
+opt-level = 3
+[profile.dev.package.safe_unaligned_simd]
+opt-level = 3

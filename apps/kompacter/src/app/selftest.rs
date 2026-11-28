@@ -383,13 +383,24 @@ fn memory_mb() -> f64 {
 
 #[cfg(target_os = "macos")]
 fn memory_mb() -> f64 {
-    let out = std::process::Command::new("/bin/ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-        .output();
-    out.ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .map_or(0.0, |kb| kb / 1024.0)
+    // The physical footprint, which Activity Monitor shows as Memory. The resident size
+    // also counts shared frameworks, and freed pages the allocator has marked reusable,
+    // which stay resident until the system wants them back.
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+    // SAFETY: fills a correctly sized rusage_info_v2 for this process.
+    let filled = unsafe {
+        libc::proc_pid_rusage(
+            std::process::id() as libc::c_int,
+            libc::RUSAGE_INFO_V2,
+            info.as_mut_ptr().cast::<libc::rusage_info_t>(),
+        )
+    } == 0;
+    if !filled {
+        return 0.0;
+    }
+    // SAFETY: zeroed, then filled by the call above.
+    let info = unsafe { info.assume_init() };
+    info.ri_phys_footprint as f64 / (1024.0 * 1024.0)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]

@@ -849,6 +849,7 @@ fn select_backend(gpu: bool) -> Result<(), slint::PlatformError> {
 }
 
 pub(crate) fn start() -> Result<(), slint::PlatformError> {
+    sys::tune_allocator();
     // Hiding the panel drops its window and renderer (GPU surface, glyph and image
     // caches) instead of keeping them for the next show, as Slint already does on
     // Wayland. Slint's winit backend reads this on every hide; set before any thread
