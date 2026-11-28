@@ -149,7 +149,7 @@ fn tick(app: &Rc<App>, test: &Rc<RefCell<Test>>) {
             app.close();
             next(&mut t, Step::Baseline);
         }
-        Step::Baseline if waited > Duration::from_secs(3) => {
+        Step::Baseline if waited > Duration::from_secs(5) => {
             t.baseline = mem;
             println!("selftest: hidden at start (baseline): {mem:.1} MB");
             next(&mut t, Step::Open);
@@ -246,7 +246,8 @@ fn tick(app: &Rc<App>, test: &Rc<RefCell<Test>>) {
             drop(t);
             finish(test);
         }
-        Step::Hidden if waited > Duration::from_secs(4) => {
+        // After the hidden app's second clean-up (3 s after hiding, see `hide_now`).
+        Step::Hidden if waited > Duration::from_secs(5) => {
             let i = t.job % t.files.len();
             t.hidden[i].push(mem);
             println!("selftest:   hidden: {mem:.1} MB");

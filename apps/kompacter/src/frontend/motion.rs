@@ -605,6 +605,11 @@ impl App {
         self.motion.result_hide.stop();
         self.motion.reveal.set(0.0);
         sys::release_memory();
+        // The window and its renderer are dropped after this returns, and a GPU device a
+        // little later still: give their memory back too once they're gone. Otherwise it
+        // waited for the next job (Windows with GPU drawing measured 10-20 MB more, by a
+        // different amount each time).
+        slint::Timer::single_shot(Duration::from_secs(3), sys::release_memory);
     }
 
     #[cfg(windows)]
