@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The memory self-test (apps/kompacter/src/app/selftest.rs) on this machine: makes a small
-# video, audio file, picture, folder and zip with ffmpeg, then runs the debug app on them.
+# video, audio file, picture, folder and zip with ffmpeg, then runs the debug app on them
+# (and makes a GIF of the video), once per compression preference.
 # Run from the repo root after `cargo build -p kompacter`. Needs ffmpeg and python3; on
 # Linux without a screen, run it under xvfb-run. Extra settings (e.g. GPU drawing) can be
 # passed as JSON: tools/selftest/run.sh '{"gpuDrawing": true}'
@@ -29,6 +30,7 @@ list=""
 for f in video.mp4 audio.wav image.png folder archive.zip; do
   list+="$(native "$work/files/$f");"
 done
+list+="gif:$(native "$work/files/video.mp4");"
 
 # A fresh settings file in a throwaway home, so the run starts from the main screen.
 settings='{"welcomed": true, "startDefaultDone": true, "trayTipSeen": true, "autoHide": false}'

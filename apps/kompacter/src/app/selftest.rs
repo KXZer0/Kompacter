@@ -1,31 +1,40 @@
 //! Dev builds only: a memory self-test for CI. `KOMPACTER_SELFTEST="a.mp4;b.wav;dir;c.zip"`
-//! makes the app compress each file (twice), hiding and reopening the panel between jobs,
-//! and measure its own memory along the way, the way a user would notice it in a task
-//! manager. It prints one line per measurement and quits with code 1 if memory keeps
-//! growing from one round to the next or stays high once the panel is hidden, 2 if a job
-//! fails. Runs the same on Windows, macOS and Linux, with no screen automation.
+//! makes the app compress each file once per round, hiding and reopening the panel
+//! between jobs, and measure its own memory along the way, the way a user would notice
+//! it in a task manager. An entry `gif:a.mp4` makes a GIF of the clip instead. The
+//! rounds go through every compression preference (so every format and archive the app
+//! writes), starting and ending on Balanced. It prints one line per measurement and
+//! quits with code 1 if the hidden app ends up bigger than it started (by more than a
+//! little), or than it was after the same job in the first round; 2 if a job fails.
+//! Runs the same on Windows, macOS and Linux, with no screen automation.
 //!
 //! After the jobs it stays hidden for 20 s and checks it used (almost) no CPU: nothing
 //! should run while the panel is hidden.
 //!
 //! `KOMPACTER_SELFTEST_MB` sets the target size (default 5), `KOMPACTER_SELFTEST_SLACK`
-//! how much the hidden app may grow over its first hidden reading, in MB (default 40).
+//! how much the hidden app may grow over its first hidden reading, in MB (default 20).
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use kompacter_core::Mode;
+use kompacter_core::{CompressionPreference, Mode};
 use slint::{Timer, TimerMode};
 
 use super::App;
 use crate::frontend::View;
 
-/// Each file is compressed this many times, so a leak shows as growth between rounds.
-const ROUNDS: usize = 2;
-/// Growth allowed between the first and the last hidden reading of the same file.
-const ROUND_SLACK_MB: f64 = 15.0;
+/// One round of jobs per entry, with that preference: every format and archive the app
+/// writes, and the first and last rounds alike, so a leak shows as growth between them.
+const ROUNDS: [CompressionPreference; 4] = [
+    CompressionPreference::Balanced,
+    CompressionPreference::Compatibility,
+    CompressionPreference::Quality,
+    CompressionPreference::Balanced,
+];
+/// Growth allowed between the first and the last hidden reading after the same job.
+const ROUND_SLACK_MB: f64 = 10.0;
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long the hidden app is watched for CPU use at the end, and how much it may use
 /// (share of one core).
@@ -46,8 +55,13 @@ enum Step {
     Idle,
 }
 
+struct Job {
+    path: PathBuf,
+    gif: bool,
+}
+
 struct Test {
-    files: Vec<PathBuf>,
+    files: Vec<Job>,
     /// Index into files × rounds.
     job: usize,
     step: Step,
@@ -64,10 +78,19 @@ struct Test {
 }
 
 pub fn start(app: &Rc<App>, list: &str) {
-    let files: Vec<PathBuf> = list
+    let files: Vec<Job> = list
         .split(';')
         .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
+        .map(|s| match s.strip_prefix("gif:") {
+            Some(path) => Job {
+                path: path.into(),
+                gif: true,
+            },
+            None => Job {
+                path: s.into(),
+                gif: false,
+            },
+        })
         .collect();
     let mb = std::env::var("KOMPACTER_SELFTEST_MB")
         .ok()
@@ -132,7 +155,7 @@ fn tick(app: &Rc<App>, test: &Rc<RefCell<Test>>) {
             next(&mut t, Step::Open);
         }
         Step::Open => {
-            if t.job >= t.files.len() * ROUNDS {
+            if t.job >= t.files.len() * ROUNDS.len() {
                 t.idle_cpu = cpu_seconds();
                 println!(
                     "selftest: all jobs done; watching the hidden app's CPU for {}s",
@@ -141,8 +164,15 @@ fn tick(app: &Rc<App>, test: &Rc<RefCell<Test>>) {
                 next(&mut t, Step::Idle);
                 return;
             }
-            let file = t.files[t.job % t.files.len()].clone();
-            println!("selftest: job {} · {}", t.job + 1, file.display());
+            let round = t.job / t.files.len();
+            if t.job.is_multiple_of(t.files.len()) {
+                println!("selftest: round {} · {:?}", round + 1, ROUNDS[round]);
+                app.settings.borrow_mut().set_preference(ROUNDS[round]);
+            }
+            let job = &t.files[t.job % t.files.len()];
+            let (file, gif) = (job.path.clone(), job.gif);
+            let what = if gif { "GIF of " } else { "" };
+            println!("selftest: job {} · {what}{}", t.job + 1, file.display());
             app.show_with(false);
             next(&mut t, Step::WaitBig);
             drop(t);
@@ -151,10 +181,13 @@ fn tick(app: &Rc<App>, test: &Rc<RefCell<Test>>) {
         Step::WaitBig => match app.view() {
             View::Big => {
                 next(&mut t, Step::WaitDone);
+                let gif = t.files[t.job % t.files.len()].gif;
                 let batch = !app.batch.borrow().is_empty();
                 drop(t);
                 if batch {
                     app.compress_batch();
+                } else if gif {
+                    app.compress(None, Mode::Gif, false);
                 } else {
                     app.compress(None, Mode::Fit, false);
                 }
@@ -234,28 +267,30 @@ fn finish(test: &Rc<RefCell<Test>>) {
     let slack = std::env::var("KOMPACTER_SELFTEST_SLACK")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
-        .unwrap_or(40.0);
+        .unwrap_or(20.0);
     if let Some(f) = &t.failed_idle {
         problems.push(f.clone());
     }
-    for (file, readings) in t.files.iter().zip(&t.hidden) {
+    for (job, readings) in t.files.iter().zip(&t.hidden) {
+        let file = job.path.display();
+        let what = if job.gif { "GIF of " } else { "" };
         let (Some(first), Some(last)) = (readings.first(), readings.last()) else {
             continue;
         };
         if last - first > ROUND_SLACK_MB {
             problems.push(format!(
-                "{}: hidden memory grew {:.1} MB between rounds ({first:.1} → {last:.1} MB)",
-                file.display(),
+                "{what}{file}: hidden memory grew {:.1} MB between rounds ({first:.1} → {last:.1} MB)",
                 last - first
             ));
         }
-        if last - t.baseline > slack {
-            problems.push(format!(
-                "{}: hidden at {last:.1} MB, {:.1} MB over the {:.1} MB baseline",
-                file.display(),
-                last - t.baseline,
-                t.baseline
-            ));
+        if let Some(most) = readings.iter().copied().reduce(f64::max) {
+            if most - t.baseline > slack {
+                problems.push(format!(
+                    "{what}{file}: hidden at {most:.1} MB, {:.1} MB over the {:.1} MB baseline",
+                    most - t.baseline,
+                    t.baseline
+                ));
+            }
         }
     }
     println!(

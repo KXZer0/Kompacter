@@ -15,14 +15,11 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-      - name: Install ffmpeg
-        # ffmpeg for the engine tests; fontconfig so the app (Slint) builds on Linux.
-        # The runner's preinstalled Microsoft package source isn't needed here, and when
-        # it is unavailable it makes the whole update fail, so leave it out.
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libfontconfig-dev
+      # ffmpeg for the engine tests; fontconfig so the app (Slint) builds on Linux.
+      - uses: ./.github/actions/install-ffmpeg
+        with:
+          token: ${{ github.token }}
+          apt-extra: libfontconfig-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
@@ -38,3 +35,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked -p kompacter --all-targets -- -D warnings
       - run: cargo test --locked -p kompacter
+
+  # The engine's tests (every format, archive, GIF, HDR, split and folder job, against
+  # real encodes) with the ffmpeg each platform's app uses, so a difference between
+  # platforms shows up here and not on a user's machine.
+  engine-platforms:
+    name: Engine tests (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/install-ffmpeg
+        with:
+          token: ${{ github.token }}
+      - run: cargo test --locked -p kompacter-core

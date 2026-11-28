@@ -474,18 +474,23 @@ pub const UI_FONT: &str = if cfg!(windows) {
     ""
 };
 
-/// Called first thing, before any thread starts. glibc raises its mmap and trim
-/// thresholds each time a big buffer is freed (up to 32 and 64 MiB), and from then on
-/// keeps that much free memory at the top of each worker thread's heap, where
-/// `malloc_trim` doesn't reach: after a big picture the idle app stayed 20-30 MB larger,
-/// by a different amount each time. Fixed thresholds stop that: buffers of 1 MiB or more
-/// get mappings of their own, unmapped as soon as they're freed.
+/// Called first thing, before any thread starts. glibc keeps free memory at the top of
+/// each worker thread's heap ("arena"), where `malloc_trim` doesn't reach:
+/// - It raises its mmap and trim thresholds each time a big buffer is freed (up to 32
+///   and 64 MiB) and then keeps that much: after a big picture the idle app stayed
+///   20-30 MB larger, by a different amount each time. Fixed thresholds stop that:
+///   buffers of 1 MiB or more get mappings of their own, unmapped as soon as they're freed.
+/// - Every new thread can get a heap of its own (up to 8 per core), and each kept a few
+///   MB: the hidden app grew by 16 MB with each GIF (gifski's threads). One heap for all
+///   threads, which `malloc_trim` empties, keeps it flat; the jobs ran as fast (each
+///   thread still has its own small cache in front of it).
 pub fn tune_allocator() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: mallopt only sets the allocator's tuning parameters.
     unsafe {
         libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
         libc::mallopt(libc::M_TRIM_THRESHOLD, 4 << 20);
+        libc::mallopt(libc::M_ARENA_MAX, 1);
     }
 }
 
@@ -493,6 +498,13 @@ pub fn tune_allocator() {
 /// compress or when the panel hides. Allocators keep freed memory for reuse, so a big
 /// job would otherwise leave the idle tray app as large as it was at its peak.
 pub fn release_memory() {
+    // macOS: the app's own allocator (mimalloc) decommits its free pages now. The system
+    // allocator below still serves the system frameworks.
+    #[cfg(target_os = "macos")]
+    // SAFETY: only frees memory no allocation uses.
+    unsafe {
+        libmimalloc_sys::mi_collect(true);
+    }
     // glibc: also trims the worker threads' arenas, not just the top of the heap.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: malloc_trim only reorganises the allocator's own free lists.
