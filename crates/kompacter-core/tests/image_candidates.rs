@@ -205,16 +205,20 @@ fn animated_webp_becomes_a_gif_or_says_why_not() {
     }
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("animated.webp");
+    // Lossy and big enough that half of it holds a moving GIF (a tiny lossless one
+    // can't, and rightly becomes a still).
     gen(
         &[
             "-f",
             "lavfi",
             "-i",
-            "testsrc=size=160x120:rate=6:duration=2",
+            "testsrc2=size=320x240:rate=10:duration=2",
             "-c:v",
             "libwebp_anim",
             "-lossless",
-            "1",
+            "0",
+            "-quality",
+            "90",
             "-loop",
             "0",
         ],
@@ -222,7 +226,7 @@ fn animated_webp_becomes_a_gif_or_says_why_not() {
     );
     let size = std::fs::metadata(&src).unwrap().len();
     match compress(&src, size / 2, ImageFormat::Auto) {
-        // Newer ffmpeg decodes animated WebP.
+        // Newer ffmpeg decodes animated WebP (ffmpeg 9 with a demuxer of its own).
         Ok(out) => {
             assert_eq!(out.path.extension().unwrap(), "gif");
             assert!(frame_count(&out.path) > 1);

@@ -186,11 +186,12 @@ pub(crate) fn classify(path: &Path, size_bytes: u64, json: &Value) -> Option<Med
 
     // HEIC/HEIF/AVIF photos come through the MP4 demuxer, with no duration and one frame.
     // APNG remains an image so the still-image job can reject frame-dropping conversions.
+    // ffmpeg 9 reads animated WebP with a demuxer of its own ("webp_anim", no duration).
     let one_frame = video_json
         .and_then(|s| s["nb_frames"].as_str())
         .and_then(|n| n.parse::<u64>().ok())
         .is_none_or(|n| n <= 1);
-    let is_image = matches!(format_name, "image2" | "apng")
+    let is_image = matches!(format_name, "image2" | "apng" | "webp_anim")
         || format_name.ends_with("_pipe")
         || (is_heif_like(path) && (duration <= 0.0 || one_frame));
     let kind = match (&video, &audio) {
@@ -452,5 +453,14 @@ mod tests {
         let info = classify(Path::new("a.png"), 1, &png).unwrap();
         assert_eq!(info.kind, MediaKind::Image);
         assert!(info.has_alpha);
+
+        // ffmpeg 9's animated WebP demuxer: no duration, still a picture (made a GIF).
+        let anim = json!({
+            "format": {"format_name": "webp_anim"},
+            "streams": [{"codec_type": "video", "codec_name": "webp_anim", "width": 160,
+                         "height": 120, "pix_fmt": "argb", "avg_frame_rate": "6/1"}]
+        });
+        let info = classify(Path::new("a.webp"), 2032, &anim).unwrap();
+        assert_eq!(info.kind, MediaKind::Image);
     }
 }
