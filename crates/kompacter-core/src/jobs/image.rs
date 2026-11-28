@@ -2,17 +2,25 @@
 //! smaller resolutions. HEIC/HEIF and AVIF are first decoded to PNG so ffmpeg can
 //! assemble the tiles and apply the container orientation.
 //!
-//! Colour is kept rather than refused: ffmpeg's WebP encoder drops ICC profiles and
-//! its JPEG encoder doesn't always copy them, so the source's profile is read here and
-//! written back into the result. HDR stills are tone-mapped to SDR when this ffmpeg can.
-//! Animated PNG/WebP become GIFs, which autoplay everywhere they're posted, through the
-//! same pipeline as clips; when no GIF fits, their first frame is compressed as a still.
+//! ffmpeg decodes, turns, scales and tone-maps; JPEGs are then encoded here with
+//! zenjpeg (a pure-Rust encoder grown from jpegli: adaptive quantisation, trellis,
+//! progressive scans), which at the higher qualities most photos land on needs fewer
+//! bytes than ffmpeg's mjpeg for the same look. Each size is decoded once and encoded
+//! at every quality from memory.
+//!
+//! Colour is kept rather than refused: ffmpeg's WebP encoder drops ICC profiles, so the
+//! source's profile is read here and written back into the result. HDR stills are
+//! tone-mapped to SDR when this ffmpeg can. Animated PNG/WebP become GIFs, which
+//! autoplay everywhere they're posted, through the same pipeline as clips; when no GIF
+//! fits, their first frame is compressed as a still.
 
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use zenjpeg::encoder::{ChromaSubsampling, EncoderConfig, PixelLayout};
 
 use super::video::can_retry;
 use super::{file_size, name_of, with_ext, Ctx};
@@ -24,8 +32,12 @@ use crate::ImageFormat;
 
 const MAX_SIDE: f64 = 4096.0;
 const SCALES: [f64; 5] = [1.0, 0.75, 0.5, 0.35, 0.25];
-/// mjpeg `-q:v` (lower is better).
-const JPEG_Q: [u32; 4] = [3, 6, 10, 15];
+/// zenjpeg qualities (jpegli scale, higher is better) tried at each size, 4:2:0: the
+/// highest that fits, down to a floor. Below the floor a smaller size looks better,
+/// so only the smallest size goes lower.
+const JPEG_TOP: u8 = 92;
+const JPEG_FLOOR: u8 = 45;
+const JPEG_LAST_FLOOR: u8 = 25;
 /// libwebp `-quality` (higher is better).
 const WEBP_Q: [u32; 4] = [85, 70, 55, 40];
 /// Largest ICC profile carried over. Real ones are a few KiB.
@@ -196,25 +208,44 @@ fn encode_still(
     let candidate = tmp.path().join(out.file_name().unwrap_or_default());
     let mut attempted = 0;
     let mut previous = None;
-    let qualities = if webp { WEBP_Q } else { JPEG_Q };
 
     // Resolution takes priority so detail such as small text remains legible.
     // The first fitting quality within a resolution is its best. A smaller
     // resolution's high-quality encode can be larger than a bigger one's
     // low-quality encode, so never use a miss to skip another resolution.
-    for scale in SCALES {
+    for (i, scale) in SCALES.into_iter().enumerate() {
         let size = dimensions(w, h, base_scale * scale);
         if previous == Some(size) {
             continue;
         }
         previous = Some(size);
-        for quality in qualities {
-            let mut a = still_args(info, turn, Some(size), tonemap, flatten);
-            if webp {
-                a.extend(args(["-c:v", "libwebp", "-quality"]));
-            } else {
-                a.extend(args(["-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-q:v"]));
+        if !webp {
+            // Decoded once at this size (one frame at a time), then encoded from memory.
+            // Only the last size goes below the quality floor; before that, a smaller
+            // picture looks better than a blockier big one.
+            let rgb = rgb_frame(ctx, info, turn, size, tonemap, flatten)?;
+            let smaller = SCALES[i + 1..]
+                .iter()
+                .any(|&s| dimensions(w, h, base_scale * s) != size);
+            let floor = if smaller { JPEG_FLOOR } else { JPEG_LAST_FLOOR };
+            match best_jpeg(&rgb, size, floor, icc, target, ctx.cancel)? {
+                Ok(jpeg) => {
+                    std::fs::write(&candidate, jpeg)?;
+                    if ctx.cancel.load(Ordering::Relaxed) {
+                        return Err(Error::Cancelled);
+                    }
+                    std::fs::rename(&candidate, &out)?;
+                    progress(1.0);
+                    return Ok(out);
+                }
+                Err(bytes) => smallest = smallest.min(bytes),
             }
+            progress((i + 1) as f32 / (SCALES.len() + 1) as f32);
+            continue;
+        }
+        for quality in WEBP_Q {
+            let mut a = still_args(info, turn, Some(size), tonemap, flatten);
+            a.extend(args(["-c:v", "libwebp", "-quality"]));
             a.push(quality.to_string().into());
             a.push(candidate.clone().into());
             ctx.ff.run(&a, 0.0, &mut |_| {}, ctx.cancel)?;
@@ -230,7 +261,7 @@ fn encode_still(
             }
             smallest = smallest.min(bytes);
             attempted += 1;
-            progress(attempted as f32 / (SCALES.len() * qualities.len() + 1) as f32);
+            progress(attempted as f32 / (SCALES.len() * WEBP_Q.len() + 1) as f32);
         }
     }
 
@@ -346,6 +377,108 @@ fn still_args(
         a.push(filters.join(",").into());
     }
     a
+}
+
+/// The picture upright at `size` as packed 8-bit RGB, straight from ffmpeg's stdout
+/// (`flatten`: transparent pixels on white, see `still_args`).
+fn rgb_frame(
+    ctx: &Ctx,
+    info: &MediaInfo,
+    turn: Option<&str>,
+    (w, h): (u32, u32),
+    tonemap: bool,
+    flatten: bool,
+) -> Result<Vec<u8>> {
+    let mut a = still_args(info, turn, Some((w, h)), tonemap, flatten);
+    a.extend(args(["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]));
+    let len = w as usize * h as usize * 3;
+    let pixels = ctx.ff.stream(&a, ctx.cancel, |out| {
+        let mut pixels = Vec::with_capacity(len);
+        // One byte more than a frame, to see the output end.
+        out.take(len as u64 + 1).read_to_end(&mut pixels)?;
+        Ok(pixels)
+    })?;
+    if pixels.len() != len {
+        return Err(Error::Ffmpeg(format!(
+            "decoded {} of {len} bytes of the {w}x{h} picture",
+            pixels.len()
+        )));
+    }
+    Ok(pixels)
+}
+
+/// The best JPEG of `rgb` that fits `target` with the profile in: the highest quality
+/// from `JPEG_TOP` down to `floor`, found by bisection (the size grows with quality).
+/// `Err` is the size at `floor` when not even that fits.
+fn best_jpeg(
+    rgb: &[u8],
+    size: (u32, u32),
+    floor: u8,
+    icc: Option<&[u8]>,
+    target: u64,
+    cancel: &AtomicBool,
+) -> Result<std::result::Result<Vec<u8>, u64>> {
+    let encode = |quality: u8| -> Result<Vec<u8>> {
+        let jpeg = encode_jpeg(rgb, size, f32::from(quality), cancel)?;
+        Ok(icc
+            .and_then(|icc| jpeg_with_icc(&jpeg, icc))
+            .unwrap_or(jpeg))
+    };
+    let mut best = encode(floor)?;
+    if best.len() as u64 > target {
+        return Ok(Err(best.len() as u64));
+    }
+    // `fits` fits; `over` is the lowest quality known not to (or one past the top).
+    let (mut fits, mut over) = (floor, JPEG_TOP + 1);
+    while over - fits > 1 {
+        let mid = fits + (over - fits) / 2;
+        let jpeg = encode(mid)?;
+        if jpeg.len() as u64 <= target {
+            (fits, best) = (mid, jpeg);
+        } else {
+            over = mid;
+        }
+    }
+    Ok(Ok(best))
+}
+
+/// One 4:2:0 JPEG of packed 8-bit sRGB `rgb`, encoded in-process: zenjpeg's adaptive
+/// quantisation with hybrid trellis, progressive scans and optimised Huffman tables.
+fn encode_jpeg(
+    rgb: &[u8],
+    (w, h): (u32, u32),
+    quality: f32,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>> {
+    let config = EncoderConfig::ycbcr(quality, ChromaSubsampling::Quarter)
+        .progressive(true)
+        .auto_optimize(true);
+    let encoded = config
+        .encode_from_bytes(w, h, PixelLayout::Rgb8Srgb)
+        .and_then(|mut encoder| {
+            encoder.push_packed(rgb, Stop(cancel))?;
+            encoder.finish()
+        });
+    encoded.map_err(|err| {
+        if cancel.load(Ordering::Relaxed) {
+            Error::Cancelled
+        } else {
+            Error::Unsupported(format!("JPEG encoder: {err}"))
+        }
+    })
+}
+
+/// Lets the JPEG encoder notice a cancelled job between rows.
+struct Stop<'a>(&'a AtomicBool);
+
+impl enough::Stop for Stop<'_> {
+    fn check(&self) -> std::result::Result<(), enough::StopReason> {
+        if self.0.load(Ordering::Relaxed) {
+            Err(enough::StopReason::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// Writes the source's ICC profile into an encoded WebP or JPEG (unless the encoder
@@ -873,6 +1006,50 @@ mod tests {
         shuffled.pop();
         assert_eq!(jpeg_icc(shuffled), None);
         assert_eq!(jpeg_icc(Vec::new()), None);
+    }
+
+    #[test]
+    fn jpeg_encodes_odd_sizes_and_stops_when_cancelled() {
+        let (w, h) = (37u32, 21u32);
+        let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i * 7 % 251) as u8).collect();
+        let stop = AtomicBool::new(false);
+        for quality in [JPEG_TOP, JPEG_FLOOR, JPEG_LAST_FLOOR] {
+            let jpeg = encode_jpeg(&rgb, (w, h), f32::from(quality), &stop).unwrap();
+            assert_eq!(jpeg[..2], [0xff, 0xd8]);
+            assert_eq!(jpeg[jpeg.len() - 2..], [0xff, 0xd9]);
+            // No profile of its own: ours goes in afterwards.
+            assert!(jpeg_with_icc(&jpeg, b"icc").is_some());
+        }
+        let cancelled = encode_jpeg(&rgb, (w, h), 80.0, &AtomicBool::new(true));
+        assert!(matches!(cancelled, Err(Error::Cancelled)), "{cancelled:?}");
+    }
+
+    #[test]
+    fn best_jpeg_is_the_highest_quality_that_fits() {
+        let (w, h) = (64u32, 48u32);
+        let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i * 37 % 253) as u8).collect();
+        let stop = AtomicBool::new(false);
+        let size_at = |q: u8| {
+            encode_jpeg(&rgb, (w, h), f32::from(q), &stop)
+                .unwrap()
+                .len() as u64
+        };
+        let icc = [7; 100];
+        let with_icc = |q: u8| size_at(q) + 100 + 18;
+        // Room for quality 70 exactly: that or a step above it with the same size.
+        let target = with_icc(70);
+        let best = best_jpeg(&rgb, (w, h), JPEG_FLOOR, Some(&icc), target, &stop)
+            .unwrap()
+            .unwrap();
+        assert!(best.len() as u64 <= target);
+        assert!(best.len() as u64 >= with_icc(69).min(target));
+        assert!(jpeg_with_icc(&best, &icc).is_none(), "profile is in");
+        // Not even the floor fits: its size comes back.
+        let tiny = best_jpeg(&rgb, (w, h), JPEG_FLOOR, None, 10, &stop).unwrap();
+        assert_eq!(tiny, Err(size_at(JPEG_FLOOR)));
+        // Everything fits: the top quality.
+        let all = best_jpeg(&rgb, (w, h), JPEG_FLOOR, None, u64::MAX, &stop).unwrap();
+        assert_eq!(all.unwrap().len() as u64, size_at(JPEG_TOP));
     }
 
     #[test]
