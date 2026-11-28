@@ -23,3 +23,11 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+# gifski's pixel work is far too slow unoptimised: debug builds and tests optimise it.
+[profile.dev.package.gifski]
+opt-level = 3
+[profile.dev.package.imagequant]
+opt-level = 3
+[profile.dev.package.resize]
+opt-level = 3

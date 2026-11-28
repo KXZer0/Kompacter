@@ -833,6 +833,135 @@ fn short_clip_becomes_a_gif_that_fits() {
 }
 
 #[test]
+fn gif_is_a_looping_animation_that_decodes_cleanly() {
+    if !have_ffmpeg() {
+        return eprintln!("ffmpeg missing, skipping");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("clip.mp4");
+    gen(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=640x360:rate=25:duration=3",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+        ],
+        &src,
+    );
+    let engine = Engine::default();
+    let target = 700 * KB;
+    let mut opts = Options::new(target);
+    opts.mode = Mode::Gif;
+    opts.out_dir = Some(dir.path().join("out"));
+    let mut last = 0.0;
+    let res = engine
+        .compress(
+            &src,
+            &opts,
+            &mut |p| {
+                assert!((0.0..=1.0).contains(&p), "progress {p}");
+                last = p;
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert!(
+        res.fits && res.output_bytes <= target,
+        "{} bytes",
+        res.output_bytes
+    );
+    assert_eq!(last, 1.0);
+
+    // A whole GIF89a that loops forever.
+    let gif = std::fs::read(&res.path).unwrap();
+    assert_eq!(&gif[..6], b"GIF89a");
+    assert!(gif.windows(11).any(|w| w == b"NETSCAPE2.0"), "no loop");
+    assert_eq!(gif.last(), Some(&0x3b), "no trailer");
+    let decode = Command::new(Ffmpeg::default().ffmpeg)
+        .args(["-hide_banner", "-v", "error", "-i"])
+        .arg(&res.path)
+        .args(["-f", "null", "-"])
+        .output()
+        .unwrap();
+    assert!(decode.status.success());
+    assert!(
+        decode.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&decode.stderr)
+    );
+
+    // It moves, at the source's shape, for as long as the clip.
+    let frames = Command::new(Ffmpeg::default().ffprobe)
+        .args(["-v", "error", "-count_frames", "-select_streams", "v:0"])
+        .args(["-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
+        .arg(&res.path)
+        .output()
+        .unwrap();
+    let frames: u32 = String::from_utf8_lossy(&frames.stdout)
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(frames > 10, "{frames} frames");
+    let info = engine.probe(&res.path).unwrap();
+    let v = info.video.unwrap();
+    assert!((120..=640).contains(&v.width), "width {}", v.width);
+    assert!((v.height as f64 - v.width as f64 * 9.0 / 16.0).abs() <= 2.0);
+    assert!((2.5..=3.5).contains(&info.duration), "{} s", info.duration);
+}
+
+#[test]
+fn cancelling_a_gif_stops_at_once_and_leaves_nothing() {
+    if !have_ffmpeg() {
+        return eprintln!("ffmpeg missing, skipping");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("clip.mp4");
+    gen(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1280x720:rate=30:duration=20",
+            "-vf",
+            "noise=alls=30:allf=t",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+        ],
+        &src,
+    );
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let mut opts = Options::new(5 * MB);
+    opts.mode = Mode::Gif;
+    opts.out_dir = Some(out.clone());
+    let cancel = AtomicBool::new(false);
+    let mut cancelled_at = None;
+    let result = Engine::default().compress(
+        &src,
+        &opts,
+        &mut |p| {
+            // Partway into the first encode: ffmpeg and gifski are both busy.
+            if p > 0.05 && cancelled_at.is_none() {
+                cancel.store(true, Ordering::Relaxed);
+                cancelled_at = Some(Instant::now());
+            }
+        },
+        &cancel,
+    );
+    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+    let waited = cancelled_at.expect("no progress").elapsed();
+    assert!(waited < Duration::from_secs(3), "took {waited:?}");
+    // No GIF and no staging folder left behind.
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+}
+
+#[test]
 fn portrait_video_stays_upright() {
     if !have_ffmpeg() {
         return eprintln!("ffmpeg missing, skipping");

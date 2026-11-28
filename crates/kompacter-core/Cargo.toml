@@ -18,6 +18,13 @@ flate2 = "1"
 lopdf = { version = "0.47", default-features = false }
 # 7z archives (LZMA2), for the "7z" archive format. Compression only.
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "util"] }
+# GIFs: gifski (AGPL-3.0-or-later) with libimagequant palettes (GPL-3.0-or-later). The
+# library only, without its command-line tool or ffmpeg bindings; ffmpeg still decodes, as
+# a separate program. "gifsicle" is its lossy LZW compression, plain Rust.
+gifski = { version = "1.34", default-features = false, features = ["gifsicle"] }
+# The frame types gifski takes (already its dependencies).
+imgref = "1.11"
+rgb = { version = "0.8.50", default-features = false, features = ["bytemuck"] }
 
 [dev-dependencies]
 lopdf = { version = "0.47", default-features = false }

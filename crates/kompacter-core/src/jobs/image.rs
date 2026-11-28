@@ -236,8 +236,8 @@ fn encode_still(
     })
 }
 
-/// An animated PNG or WebP as a GIF, through the clip pipeline (palette, then size and
-/// frame rate stepped down). ffprobe often reports no duration for these, so it is
+/// An animated PNG or WebP as a GIF, through the clip pipeline (gifski, then quality, size
+/// and frame rate stepped down). ffprobe often reports no duration for these, so it is
 /// added up from the frames.
 fn fit_gif(
     ctx: &Ctx,

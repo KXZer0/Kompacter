@@ -135,6 +135,8 @@ Linux builds need the fontconfig headers (`sudo apt install libfontconfig-dev` o
 
 Copyright (C) 2026 LS. Kompacter is free software under the [GNU Affero General Public License, version 3](LICENSE) (AGPL-3.0). Kompacter calls ffmpeg as a separate program; ffmpeg has its own LGPL/GPL license.
 
+GIFs are made with [gifski](https://gif.ski) (AGPL-3.0-or-later) and its libimagequant (GPL-3.0-or-later), built into Kompacter.
+
 The window is drawn with [Slint](https://slint.dev), used under its royalty-free license.
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-light.svg)](https://slint.dev)
