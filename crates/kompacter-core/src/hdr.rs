@@ -185,22 +185,9 @@ fn to_sdr(kind: Hdr, coded: [f64; 3]) -> [f64; 3] {
     // ffmpeg's tonemap=hable: scale all three by the curve of the brightest, so hues hold.
     let peak = rgb[0].max(rgb[1]).max(rgb[2]).max(1e-6);
     let scale = hable(peak) / hable(PEAK) / peak;
-    let coded = rgb.map(|c| bt1886_inverse(c * scale));
-    // Colours outside BT.709 (below 0 or over 1) stay that way through zscale, into the
-    // 8-bit YUV it writes, and get clipped there: done the same way here, so a strong
-    // BT.2020 green or cyan comes out as it does with zscale. Measured against it on such
-    // colours: within 2 of 255.
-    let [r, g, b] = coded;
-    let (kr, kb) = (0.2126, 0.0722);
-    let kg = 1.0 - kr - kb;
-    // Limited range 8-bit holds Y' from -16/219 to 239/219, chroma -128/224 to 127/224.
-    let y = (kr * r + kg * g + kb * b).clamp(-16.0 / 219.0, 239.0 / 219.0);
-    let cb = ((b - y) / (2.0 * (1.0 - kb))).clamp(-128.0 / 224.0, 127.0 / 224.0);
-    let cr = ((r - y) / (2.0 * (1.0 - kr))).clamp(-128.0 / 224.0, 127.0 / 224.0);
-    let r = y + 2.0 * (1.0 - kr) * cr;
-    let b = y + 2.0 * (1.0 - kb) * cb;
-    let g = (y - kr * r - kb * b) / kg;
-    [r, g, b].map(|c| c.clamp(0.0, 1.0))
+    // Colours outside BT.709 are clipped per channel, as current zimg does (older zimg
+    // let them through into YUV, where they were clipped differently).
+    rgb.map(|c| bt1886_inverse((c * scale).clamp(0.0, 1.0)))
 }
 
 /// SMPTE ST 2084, to linear light with 100 nits as 1.
@@ -214,22 +201,21 @@ fn pq_to_linear(e: f64) -> f64 {
     ((p - C1).max(0.0) / (C2 - C3 * p)).powf(1.0 / M1) * 100.0
 }
 
-/// ARIB STD-B67 (BT.2100 HLG) to display light on a 1000-nit display (the OOTF, gamma
-/// 1.2), with 100 nits as 1.
+/// ARIB STD-B67 (BT.2100 HLG) to display light on a 1000-nit display, with 100 nits as
+/// 1: the inverse camera curve, then the system gamma of 1.2 on each channel, as zimg
+/// does it (matched on greys exactly and on colours within 2 of 255).
 fn hlg_to_linear(coded: [f64; 3]) -> [f64; 3] {
     const A: f64 = 0.178_832_77;
     const B: f64 = 1.0 - 4.0 * A;
     let c = 0.5 - A * (4.0 * A).ln();
-    let scene = coded.map(|e| {
-        if e <= 0.5 {
+    coded.map(|e| {
+        let scene = if e <= 0.5 {
             e * e / 3.0
         } else {
             (((e - c) / A).exp() + B) / 12.0
-        }
-    });
-    let luma = 0.2627 * scene[0] + 0.6780 * scene[1] + 0.0593 * scene[2];
-    let gain = luma.max(1e-9).powf(1.2 - 1.0) * PEAK;
-    scene.map(|e| e * gain)
+        };
+        scene.max(0.0).powf(1.2) * PEAK
+    })
 }
 
 /// ffmpeg's Hable (Uncharted 2) curve.
@@ -239,10 +225,10 @@ fn hable(x: f64) -> f64 {
 }
 
 /// Display light to a BT.709 signal: the inverse of BT.1886's 2.4 gamma, which is what
-/// zimg (display-referred by default) does for `t=bt709`, mirrored below 0 like zimg.
-/// Measured against it on a grey ramp: within half a percent at every step.
+/// zimg (display-referred by default) does for `t=bt709`. Measured against it on a grey
+/// ramp: within half a percent at every step.
 fn bt1886_inverse(l: f64) -> f64 {
-    l.signum() * l.abs().powf(1.0 / 2.4)
+    l.powf(1.0 / 2.4)
 }
 
 /// Reads `ffmpeg -filters` (lines like ` .SC zscale  V->V  Apply resizing, ...`).
@@ -350,6 +336,9 @@ mod tests {
                 out.status.success().then_some(out.stdout)
             };
             let ours = frame(&lut_chain(&table)).expect("the colour table chain runs");
+            // Older zimg (ffmpeg 6) treats colours outside BT.709 differently (see
+            // `to_sdr`); against it only the rest can be compared closely.
+            let limit = if zimg_clips_in_rgb(&ff) { 4.5 } else { 10.0 };
             assert_eq!(ours.len(), 320 * 180 * 3);
             let Some(theirs) = frame(TONEMAP) else {
                 eprintln!("no zscale here, only checked that the table runs");
@@ -361,12 +350,30 @@ mod tests {
                 .map(|(&a, &b)| f64::from(a.abs_diff(b)))
                 .sum::<f64>()
                 / ours.len() as f64;
-            // Measured: 2.5 (PQ) and 3.1 (HLG), mostly the 4:2:0 round trip.
+            // Measured with current zimg: 2.1 (PQ) and 2.2 (HLG), mostly the 4:2:0 round
+            // trip; with ffmpeg 6's: 7.0 and 8.5.
             assert!(
-                diff < 4.5,
+                diff < limit,
                 "{kind:?}: off by {diff:.2} per channel on average"
             );
+            eprintln!("{kind:?}: {diff:.2} (limit {limit})");
         }
+    }
+
+    /// Whether this ffmpeg's zscale clips a colour outside BT.709 per channel, like the
+    /// tables (current zimg). A strong BT.2020 green keeps its brightness then.
+    fn zimg_clips_in_rgb(ff: &Ffmpeg) -> bool {
+        let source = format!(
+            "color=c=0x40a060:s=16x16,format=gbrp16le,\
+             setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=gbr:range=pc,\
+             {TONEMAP},format=rgb24"
+        );
+        command(&ff.ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", &source])
+            .args(["-frames:v", "1", "-f", "rawvideo", "pipe:1"])
+            .stdin(Stdio::null())
+            .output()
+            .is_ok_and(|o| o.stdout.get(1).is_some_and(|&g| g > 210))
     }
 
     #[test]
