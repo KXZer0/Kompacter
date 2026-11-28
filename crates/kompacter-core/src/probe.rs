@@ -173,6 +173,11 @@ pub(crate) fn classify(path: &Path, size_bytes: u64, json: &Value) -> Option<Med
             rotated: turns != 0,
         }
     });
+    // ffmpeg's image2 demuxer picks a decoder from the file extension alone, so a text
+    // file can come back as a picture: Rust sources (.rs) read as Sun Raster images, with
+    // a 0×0 stream. A picture with no size isn't one; leave the file as an ordinary file
+    // (compressed in archives, not "shrunk" as an image).
+    let video = video.filter(|v| !(format_name == "image2" && (v.width == 0 || v.height == 0)));
     let audio = audio_json.map(|s| AudioStream {
         codec: s["codec_name"].as_str().unwrap_or("").into(),
         bitrate_kbps: bits_per_second(s).map(|b| (b / 1000) as u32),
@@ -318,6 +323,27 @@ pub(crate) fn dir_size(dir: &Path) -> Result<u64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_text_file_that_looks_like_an_image_by_extension_is_not_one() {
+        // What ffprobe reports for a Rust source file (.rs is also Sun Raster's extension).
+        let j = json!({
+            "format": {"format_name": "image2"},
+            "streams": [{"codec_type": "video", "codec_name": "sunrast", "width": 0, "height": 0,
+                         "pix_fmt": "unknown", "disposition": {"attached_pic": 0}}]
+        });
+        assert!(classify(Path::new("main.rs"), 70_000, &j).is_none());
+        // A real picture still is one.
+        let png = json!({
+            "format": {"format_name": "image2"},
+            "streams": [{"codec_type": "video", "codec_name": "png", "width": 640, "height": 480,
+                         "pix_fmt": "rgb24", "disposition": {"attached_pic": 0}}]
+        });
+        assert_eq!(
+            classify(Path::new("a.png"), 9_000, &png).unwrap().kind,
+            MediaKind::Image
+        );
+    }
 
     #[test]
     fn detects_video_and_skips_cover_art() {

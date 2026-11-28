@@ -147,7 +147,11 @@ fn encode_still(
     // Tone-mapped pixels are plain BT.709 now, which the old profile doesn't describe.
     let icc = source.icc.as_deref().filter(|_| !tonemap);
 
-    let webp = info.has_alpha || ctx.image_format == ImageFormat::Webp;
+    // WebP for transparency or when chosen, if this ffmpeg can write it; otherwise JPEG,
+    // with transparent areas put on white (not left to whatever colour they hide).
+    let webp_ok = (ctx.webp)();
+    let webp = webp_ok && (info.has_alpha || ctx.image_format == ImageFormat::Webp);
+    let flatten = info.has_alpha && !webp;
     let out = with_ext(out_base, if webp { "webp" } else { "jpg" });
     let tmp = tempfile::tempdir_in(out.parent().unwrap_or_else(|| Path::new(".")))?;
     let mut smallest = info.size_bytes;
@@ -155,6 +159,7 @@ fn encode_still(
     // Native-sized 8-bit RGB can pass through WebP's lossless mode without a size
     // change or chroma subsampling. Its ICC profile is written back afterwards.
     if try_webp_native
+        && webp_ok
         && !tonemap
         && ctx.image_format == ImageFormat::Auto
         && !info.has_alpha
@@ -162,7 +167,7 @@ fn encode_still(
         && base_scale == 1.0
     {
         let candidate = tmp.path().join("native.webp");
-        let mut a = still_args(info, turn, None, false);
+        let mut a = still_args(info, turn, None, false, false);
         a.extend(args([
             "-c:v",
             "libwebp",
@@ -204,7 +209,7 @@ fn encode_still(
         }
         previous = Some(size);
         for quality in qualities {
-            let mut a = still_args(info, turn, Some(size), tonemap);
+            let mut a = still_args(info, turn, Some(size), tonemap, flatten);
             if webp {
                 a.extend(args(["-c:v", "libwebp", "-quality"]));
             } else {
@@ -305,11 +310,13 @@ fn dimensions(w: u32, h: u32, scale: f64) -> (u32, u32) {
     (scaled(w), scaled(h))
 }
 
+/// `flatten`: put transparent pixels on white (for a JPEG of a transparent picture).
 fn still_args(
     info: &MediaInfo,
     turn: Option<&str>,
     size: Option<(u32, u32)>,
     tonemap: bool,
+    flatten: bool,
 ) -> Vec<std::ffi::OsString> {
     let mut a = Vec::new();
     if turn.is_some() {
@@ -326,6 +333,13 @@ fn still_args(
     }
     if let Some((w, h)) = size {
         filters.push(format!("scale={w}:{h}:flags=lanczos"));
+    }
+    if flatten {
+        filters.push(
+            "split[pic][bg];[bg]drawbox=x=0:y=0:w=iw:h=ih:color=white@1:t=fill[white];\
+             [white][pic]overlay=format=auto"
+                .to_owned(),
+        );
     }
     if !filters.is_empty() {
         a.push("-vf".into());
