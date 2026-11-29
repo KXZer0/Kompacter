@@ -615,10 +615,24 @@ impl App {
         let target = self.target_bytes();
         let sub = if !out.fits && can_split {
             format!("{} · too big for one file", bytes(out.output_bytes))
-        } else if !out.fits {
+        } else if !out.fits && out.untouched {
+            // Nothing Kompacter made was smaller than the file itself (an archive of
+            // things already compressed, a RAR it can't open): it's given back as it is.
+            format!(
+                "{} · couldn't make it smaller, pick a bigger target",
+                bytes(out.output_bytes)
+            )
+        } else if !out.fits && matches!(out.kind, MediaKind::Video | MediaKind::Audio) {
             format!(
                 "{} · trim it or pick a bigger target",
                 bytes(out.output_bytes)
+            )
+        } else if !out.fits {
+            // The smallest it could make, still over the limit, shown so it isn't lost.
+            format!(
+                "{} · {:.1}× smaller, still over the limit",
+                bytes(out.output_bytes),
+                ratio
             )
         } else if !copied {
             if parts > 0 {

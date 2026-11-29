@@ -1117,6 +1117,82 @@ fn zip_media_inside_is_shrunk_and_the_layout_kept() {
 }
 
 #[test]
+fn an_archive_that_cannot_shrink_comes_back_as_it_is() {
+    use std::io::Write;
+    if !have_ffmpeg() {
+        return eprintln!("ffmpeg missing, skipping");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // Random bytes compress no further, like a RAR or a compressed .blend inside.
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    let noise: Vec<u8> = (0..512 * KB)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect();
+    let src = dir.path().join("model.zip");
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&src).unwrap());
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    z.start_file("model.rar", stored).unwrap();
+    z.write_all(&noise).unwrap();
+    z.finish().unwrap();
+
+    let size = std::fs::metadata(&src).unwrap().len();
+    let res = run(&Engine::default(), &src, &Options::new(size / 2));
+    // Not a bigger copy and not an error: the original, marked as not fitting.
+    assert!(!res.fits && res.untouched, "{res:?}");
+    assert_eq!(res.path, src);
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["model.zip"], "nothing left behind");
+}
+
+#[test]
+fn textures_in_a_3d_package_keep_their_names() {
+    use std::io::Write;
+    if !have_ffmpeg() {
+        return eprintln!("ffmpeg missing, skipping");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let texture = dir.path().join("wood.jpeg");
+    gen(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=2400x1600",
+            "-vf",
+            "noise=alls=50",
+            "-frames:v",
+            "1",
+            "-q:v",
+            "1",
+        ],
+        &texture,
+    );
+    // The scene finds its texture by name, so a smaller copy has to keep it.
+    let src = dir.path().join("chair.zip");
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&src).unwrap());
+    let opts = zip::write::SimpleFileOptions::default();
+    z.start_file("chair.obj", opts).unwrap();
+    z.write_all(b"mtllib chair.mtl\nv 0 0 0\n").unwrap();
+    z.start_file("textures/wood.jpeg", opts).unwrap();
+    z.write_all(&std::fs::read(&texture).unwrap()).unwrap();
+    z.finish().unwrap();
+
+    let size = std::fs::metadata(&src).unwrap().len();
+    let res = run(&Engine::default(), &src, &Options::new(size / 3));
+    assert!(res.fits, "{} of {size}", res.output_bytes);
+    assert_eq!(zip_names(&res.path), ["chair.obj", "textures/wood.jpeg"]);
+}
+
+#[test]
 fn seven_z_media_inside_is_shrunk_and_it_stays_7z() {
     if !have_ffmpeg() {
         return eprintln!("ffmpeg missing, skipping");

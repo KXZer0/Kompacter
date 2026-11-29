@@ -575,13 +575,40 @@ impl Engine {
                     best: info.size_bytes,
                 })
             }
-            (Mode::Fit, trim) => jobs::fit_media(&ctx, &info, trim, target, &out_base, progress)?,
+            (Mode::Fit, trim) => {
+                match jobs::fit_media(&ctx, &info, trim, target, &out_base, progress) {
+                    // An archive, document or other file that nothing could bring under the
+                    // limit comes back as it is, marked as not fitting, instead of failing.
+                    Err(Error::DoesNotFit { .. }) if info.kind == MediaKind::Other => {
+                        return Ok(outcome(
+                            &info,
+                            path.to_path_buf(),
+                            info.size_bytes,
+                            target,
+                            true,
+                        ));
+                    }
+                    result => result?,
+                }
+            }
             (Mode::Gif, trim) if info.kind == MediaKind::Video => {
                 jobs::gif::fit(&ctx, &info, trim, target, &out_base, progress)?
             }
             (Mode::Gif, _) => return Err(Error::Unsupported("only videos become GIFs".into())),
         };
         let size = jobs::file_size(&out)?;
+        // Over the limit and no smaller than the file itself (an archive of things already
+        // compressed): the original is the better result.
+        if size > target && size >= info.size_bytes && info.kind == MediaKind::Other {
+            let _ = std::fs::remove_file(&out);
+            return Ok(outcome(
+                &info,
+                path.to_path_buf(),
+                info.size_bytes,
+                target,
+                true,
+            ));
+        }
         Ok(outcome(&info, out, size, target, false))
     }
 }
