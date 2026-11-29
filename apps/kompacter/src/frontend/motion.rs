@@ -319,8 +319,6 @@ impl App {
             self.set_flyout_input_height(view_height(&ui));
         }
         let _ = ui.show();
-        #[cfg(windows)]
-        self.restyle_remade_window();
         self.trim_activate();
         place(&ui, &self.motion, self.glass, was_hidden);
         if self.glass && cfg!(windows) {
@@ -368,27 +366,10 @@ impl App {
     }
 
     /// Called for every native window event. A window made again after a hide gets what
-    /// Slint doesn't carry over (on macOS: always on top, no AppKit shadow or the panel
-    /// style) and the focus its show asked for.
-    /// Windows, GPU drawing: Slint rebuilds a window it dropped on hide from default
-    /// attributes, without what `app::select_backend` asked for, so put that back on the
-    /// new window right away: no taskbar button, no Windows shadow or rounded corners
-    /// (the card draws its own), above other windows.
-    #[cfg(windows)]
-    fn restyle_remade_window(&self) {
-        if !self.gpu_drawing || !self.motion.remade.get() {
-            return;
-        }
-        let ui = self.ui();
-        ui.window().with_winit_window(|w| {
-            use slint::winit_030::winit::platform::windows::{CornerPreference, WindowExtWindows};
-            w.set_skip_taskbar(true);
-            w.set_undecorated_shadow(false);
-            w.set_corner_preference(CornerPreference::DoNotRound);
-            w.set_window_level(slint::winit_030::winit::window::WindowLevel::AlwaysOnTop);
-        });
-    }
-
+    /// Slint doesn't carry over and the focus its show asked for. Slint makes the new
+    /// window from default attributes, without what `app::select_backend` asked for, and
+    /// only on its next event loop pass, after `show` has returned, so its first event is
+    /// the first moment it can be reached.
     pub fn native_window_event(&self) {
         if !self.motion.remade.get() {
             return;
@@ -399,6 +380,19 @@ impl App {
             // so the new window would be an ordinary one. (On X11 winit asks for the
             // level before the window is mapped, which window managers ignore, so the
             // first window isn't above others either; left as it was.)
+            // Windows drops its window only with GPU drawing (see `app::start`). The new
+            // one gets no taskbar button (Kompacter lives in the tray), no Windows shadow
+            // or rounded corners (the card draws its own), and stays above other windows.
+            #[cfg(windows)]
+            {
+                use slint::winit_030::winit::platform::windows::{
+                    CornerPreference, WindowExtWindows,
+                };
+                _w.set_skip_taskbar(true);
+                _w.set_undecorated_shadow(false);
+                _w.set_corner_preference(CornerPreference::DoNotRound);
+                _w.set_window_level(slint::winit_030::winit::window::WindowLevel::AlwaysOnTop);
+            }
             #[cfg(target_os = "macos")]
             {
                 use slint::winit_030::winit::platform::macos::WindowExtMacOS;
@@ -416,6 +410,11 @@ impl App {
         #[cfg(target_os = "macos")]
         if !self.glass {
             style_mac_panel(&ui);
+        }
+        // `show` clips the flyout's input to the card, but on a window made again there was
+        // no window yet: without it the clear space above the card would catch clicks.
+        if self.glass && cfg!(windows) {
+            self.set_flyout_input_height(view_height(&ui));
         }
         if self.motion.remade_focus.take() && ui.window().is_visible() {
             #[cfg(target_os = "macos")]
