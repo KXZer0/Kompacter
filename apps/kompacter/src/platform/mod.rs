@@ -531,10 +531,21 @@ pub fn release_memory() {
         }
     }
     #[cfg(windows)]
-    // SAFETY: compacts the process heap, which is always valid.
-    unsafe {
-        use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact};
-        HeapCompact(GetProcessHeap(), 0);
+    {
+        // Skia, which draws the panel in both modes on Windows, keeps process-wide caches
+        // (decoded images, paths, glyphs) that outlive the window.
+        skia_safe::graphics::purge_all_caches();
+        // Every heap, not only the process heap: system and driver libraries keep their own.
+        // SAFETY: GetProcessHeaps fills at most `heaps.len()` handles, each a live heap.
+        unsafe {
+            use windows_sys::Win32::Foundation::HANDLE;
+            use windows_sys::Win32::System::Memory::{GetProcessHeaps, HeapCompact};
+            let mut heaps: [HANDLE; 64] = [std::ptr::null_mut(); 64];
+            let count = GetProcessHeaps(heaps.len() as u32, heaps.as_mut_ptr()) as usize;
+            for &heap in heaps.iter().take(count) {
+                HeapCompact(heap, 0);
+            }
+        }
     }
 }
 

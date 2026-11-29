@@ -557,8 +557,13 @@ fn breakdown_lines() -> Vec<String> {
             address = next;
         }
         lines.push(format!(
-            "{:>7.1} MB  private memory outside heaps (mimalloc, thread stacks, drivers)",
+            "{:>7.1} MB  private memory outside heaps (thread stacks, drivers)",
             mb(private.saturating_sub(in_heaps))
+        ));
+        lines.push(format!(
+            "{:>7.1} MB  of it Skia's resource cache, {:.1} MB its glyph cache",
+            mb(skia_safe::graphics::resource_cache_total_bytes_used()),
+            mb(skia_safe::graphics::font_cache_used())
         ));
     }
     lines

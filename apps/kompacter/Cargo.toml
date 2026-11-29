@@ -58,6 +58,9 @@ slint = { version = "1.19", default-features = false, features = [
 ] }
 
 [target.'cfg(windows)'.dependencies]
+# Already built for Slint's Skia renderer (both drawing modes on Windows): empties Skia's
+# process-wide caches, which outlive the window, when the panel hides.
+skia-safe = { version = "0.157", default-features = false }
 slint = { version = "1.19", default-features = false, features = ["renderer-skia"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
