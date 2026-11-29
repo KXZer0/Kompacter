@@ -366,10 +366,8 @@ impl App {
     }
 
     /// Called for every native window event. A window made again after a hide gets what
-    /// Slint doesn't carry over and the focus its show asked for. Slint makes the new
-    /// window from default attributes, without what `app::select_backend` asked for, and
-    /// only on its next event loop pass, after `show` has returned, so its first event is
-    /// the first moment it can be reached.
+    /// Slint doesn't carry over (on macOS: always on top, no AppKit shadow or the panel
+    /// style) and the focus its show asked for.
     pub fn native_window_event(&self) {
         if !self.motion.remade.get() {
             return;
@@ -380,19 +378,6 @@ impl App {
             // so the new window would be an ordinary one. (On X11 winit asks for the
             // level before the window is mapped, which window managers ignore, so the
             // first window isn't above others either; left as it was.)
-            // Windows drops its window only with GPU drawing (see `app::start`). The new
-            // one gets no taskbar button (Kompacter lives in the tray), no Windows shadow
-            // or rounded corners (the card draws its own), and stays above other windows.
-            #[cfg(windows)]
-            {
-                use slint::winit_030::winit::platform::windows::{
-                    CornerPreference, WindowExtWindows,
-                };
-                _w.set_skip_taskbar(true);
-                _w.set_undecorated_shadow(false);
-                _w.set_corner_preference(CornerPreference::DoNotRound);
-                _w.set_window_level(slint::winit_030::winit::window::WindowLevel::AlwaysOnTop);
-            }
             #[cfg(target_os = "macos")]
             {
                 use slint::winit_030::winit::platform::macos::WindowExtMacOS;
@@ -410,11 +395,6 @@ impl App {
         #[cfg(target_os = "macos")]
         if !self.glass {
             style_mac_panel(&ui);
-        }
-        // `show` clips the flyout's input to the card, but on a window made again there was
-        // no window yet: without it the clear space above the card would catch clicks.
-        if self.glass && cfg!(windows) {
-            self.set_flyout_input_height(view_height(&ui));
         }
         if self.motion.remade_focus.take() && ui.window().is_visible() {
             #[cfg(target_os = "macos")]
@@ -586,9 +566,9 @@ impl App {
     fn hide_now(self: &Rc<Self>) {
         let ui = self.ui();
         let _ = ui.hide();
-        // Slint drops the window and its renderer on hide on Linux, and on Windows with
-        // GPU drawing (see `app::start`), so the next show makes a new one.
-        if cfg!(target_os = "linux") || (cfg!(windows) && self.gpu_drawing) {
+        // Slint drops the window and its renderer on hide on Linux (see `app::start`), so
+        // the next show makes a new one.
+        if cfg!(target_os = "linux") {
             self.motion.remade.set(true);
             self.motion.remade_focus.set(false);
         }
@@ -604,10 +584,9 @@ impl App {
         self.motion.result_hide.stop();
         self.motion.reveal.set(0.0);
         sys::release_memory();
-        // Slint frees the renderer (and with GPU drawing its device) inside `hide`, but the
-        // window itself goes a moment later (winit posts its destruction), and what the
-        // event loop frees after this returns would wait for the next job: release again
-        // once all of that has happened.
+        // What the event loop frees after this returns (on Linux also the window, whose
+        // destruction winit posts after Slint frees its renderer inside `hide`) would wait
+        // for the next job: release again once all of that has happened.
         slint::Timer::single_shot(Duration::from_secs(3), sys::release_memory);
     }
 
