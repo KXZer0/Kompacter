@@ -83,8 +83,11 @@ struct Test {
     step: Step,
     since: Instant,
     baseline: f64,
-    /// The lowest reading in the current settling window.
+    /// The lowest reading in the current settling window, and what Rust code held then.
     low: f64,
+    low_rust: f64,
+    /// What Rust code held at each hidden reading, per file, in rounds.
+    hidden_rust: Vec<Vec<f64>>,
     /// Hidden readings after each show/hide cycle.
     cycles: Vec<f64>,
     /// Hidden readings per file, in rounds.
@@ -124,12 +127,14 @@ pub fn start(app: &Rc<App>, list: &str) {
     }
     let test = Rc::new(RefCell::new(Test {
         hidden: vec![Vec::new(); files.len()],
+        hidden_rust: vec![Vec::new(); files.len()],
         files,
         job: 0,
         step: Step::Start,
         since: Instant::now(),
         baseline: 0.0,
         low: f64::INFINITY,
+        low_rust: 0.0,
         cycles: Vec::new(),
         peak: 0.0,
         failed: None,
@@ -166,8 +171,12 @@ fn tick(app: &Rc<App>, test: &Rc<RefCell<Test>>) {
         t.since = Instant::now();
         t.low = f64::INFINITY;
     };
-    if matches!(t.step, Step::Baseline | Step::CycleHidden | Step::Hidden) && waited > SETTLE_FROM {
-        t.low = t.low.min(mem);
+    if matches!(t.step, Step::Baseline | Step::CycleHidden | Step::Hidden)
+        && waited > SETTLE_FROM
+        && mem < t.low
+    {
+        t.low = mem;
+        t.low_rust = rust_mb();
     }
     let settled = waited > SETTLE_UNTIL;
     match t.step {
@@ -178,7 +187,12 @@ fn tick(app: &Rc<App>, test: &Rc<RefCell<Test>>) {
         }
         Step::Baseline if settled => {
             t.baseline = t.low;
-            println!("selftest: hidden at start (baseline): {:.1} MB", t.baseline);
+            println!(
+                "selftest: hidden at start (baseline): {:.1} MB ({})",
+                t.baseline,
+                split(t.low, t.low_rust)
+            );
+            breakdown("at start");
             app.show_with(false);
             next(&mut t, Step::CycleShown);
         }
@@ -194,8 +208,10 @@ fn tick(app: &Rc<App>, test: &Rc<RefCell<Test>>) {
                 next(&mut t, Step::CycleShown);
             } else {
                 println!(
-                    "selftest: hidden after {CYCLES} show/hide cycles: {:.1} MB (first {:.1} MB)",
-                    low, t.cycles[0]
+                    "selftest: hidden after {CYCLES} show/hide cycles: {:.1} MB, first {:.1} MB ({})",
+                    low,
+                    t.cycles[0],
+                    split(low, t.low_rust)
                 );
                 next(&mut t, Step::Open);
             }
@@ -295,9 +311,10 @@ fn tick(app: &Rc<App>, test: &Rc<RefCell<Test>>) {
         // Settled: after the hidden app's second clean-up too (3 s after hiding).
         Step::Hidden if settled => {
             let i = t.job % t.files.len();
-            let low = t.low;
+            let (low, rust) = (t.low, t.low_rust);
             t.hidden[i].push(low);
-            println!("selftest:   hidden: {low:.1} MB");
+            t.hidden_rust[i].push(rust);
+            println!("selftest:   hidden: {low:.1} MB ({})", split(low, rust));
             t.job += 1;
             next(&mut t, Step::Open);
         }
@@ -328,14 +345,23 @@ fn finish(test: &Rc<RefCell<Test>>) {
             ));
         }
     }
+    breakdown("at the end");
     // The average hidden reading of each round, over its jobs.
-    let rounds: Vec<f64> = (0..ROUNDS.len())
-        .filter_map(|r| {
-            let all: Vec<f64> = t.hidden.iter().filter_map(|j| j.get(r).copied()).collect();
-            (!all.is_empty()).then(|| all.iter().sum::<f64>() / all.len() as f64)
-        })
+    let averages = |readings: &[Vec<f64>]| -> Vec<f64> {
+        (0..ROUNDS.len())
+            .filter_map(|r| {
+                let all: Vec<f64> = readings.iter().filter_map(|j| j.get(r).copied()).collect();
+                (!all.is_empty()).then(|| all.iter().sum::<f64>() / all.len() as f64)
+            })
+            .collect()
+    };
+    let rounds = averages(&t.hidden);
+    let rust = averages(&t.hidden_rust);
+    let shown: Vec<String> = rounds
+        .iter()
+        .zip(&rust)
+        .map(|(m, r)| format!("{m:.1} (Rust {r:.1})"))
         .collect();
-    let shown: Vec<String> = rounds.iter().map(|m| format!("{m:.1}")).collect();
     println!(
         "selftest: average hidden per round: {} MB",
         shown.join(", ")
@@ -376,6 +402,171 @@ fn finish(test: &Rc<RefCell<Test>>) {
         println!("selftest: FAILED: {p}");
     }
     std::process::exit(1);
+}
+
+/// Megabytes Rust code (the app, Slint, the engine) holds right now.
+fn rust_mb() -> f64 {
+    crate::alloc_count::live_bytes() as f64 / (1024.0 * 1024.0)
+}
+
+/// A reading split into what Rust code holds and the rest of the process.
+fn split(total: f64, rust: f64) -> String {
+    format!(
+        "Rust objects {rust:.1} MB, the rest {:.1} MB",
+        (total - rust).max(0.0)
+    )
+}
+
+/// Where the process's memory is, by the system's own accounting, so a difference
+/// between the start and the end has an owner: printed at both.
+fn breakdown(label: &str) {
+    let lines = breakdown_lines();
+    println!("selftest: memory by owner {label}:");
+    if lines.is_empty() {
+        println!("selftest:     (not available here)");
+    }
+    for line in lines {
+        println!("selftest:     {line}");
+    }
+}
+
+/// Linux: anonymous memory (what RssAnon counts) per mapping, grouped by its file or kind.
+#[cfg(target_os = "linux")]
+fn breakdown_lines() -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string("/proc/self/smaps") else {
+        return Vec::new();
+    };
+    let mut groups: Vec<(String, f64)> = Vec::new();
+    let mut name = String::new();
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let first = fields.next().unwrap_or("");
+        if first.contains('-') && first.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+            name = fields
+                .nth(4)
+                .map(|p| p.rsplit('/').next().unwrap_or(p).to_owned())
+                .unwrap_or_else(|| "[anonymous mappings]".into());
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("Anonymous:") {
+            let kb: f64 = rest
+                .trim()
+                .trim_end_matches("kB")
+                .trim()
+                .parse()
+                .unwrap_or(0.0);
+            if kb > 0.0 {
+                match groups.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, total)) => *total += kb,
+                    None => groups.push((name.clone(), kb)),
+                }
+            }
+        }
+    }
+    groups.sort_by(|a, b| b.1.total_cmp(&a.1));
+    groups
+        .into_iter()
+        .take(10)
+        .map(|(n, kb)| format!("{:>7.1} MB  {n}", kb / 1024.0))
+        .collect()
+}
+
+/// macOS: Apple's `footprint` tool, which counts what Activity Monitor shows, by category.
+#[cfg(target_os = "macos")]
+fn breakdown_lines() -> Vec<String> {
+    let pid = std::process::id().to_string();
+    let out = std::process::Command::new("/usr/bin/footprint")
+        .arg(&pid)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .or_else(|| {
+            std::process::Command::new("/usr/bin/vmmap")
+                .args(["-summary", &pid])
+                .output()
+                .ok()
+        });
+    let Some(out) = out else { return Vec::new() };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .take(40)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Windows: memory committed by each heap (the process heap holds the system's and C++
+/// libraries' allocations; graphics drivers keep their own), and the private memory
+/// outside heaps (mimalloc, thread stacks, driver buffers).
+#[cfg(windows)]
+fn breakdown_lines() -> Vec<String> {
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::Memory::{
+        GetProcessHeap, GetProcessHeaps, HeapSummary, VirtualQuery, HEAP_SUMMARY,
+        MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_PRIVATE,
+    };
+    let mb = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
+    let mut lines = Vec::new();
+    // SAFETY: plain queries into correctly sized buffers this function owns.
+    unsafe {
+        let count = GetProcessHeaps(0, std::ptr::null_mut());
+        let mut heaps: Vec<HANDLE> = vec![std::ptr::null_mut(); count as usize + 8];
+        let count = GetProcessHeaps(heaps.len() as u32, heaps.as_mut_ptr()) as usize;
+        heaps.truncate(count);
+        let main = GetProcessHeap();
+        let mut in_heaps = 0usize;
+        let mut sizes: Vec<(bool, usize)> = Vec::new();
+        for &heap in &heaps {
+            let mut summary: HEAP_SUMMARY = std::mem::zeroed();
+            summary.cb = std::mem::size_of::<HEAP_SUMMARY>() as u32;
+            if HeapSummary(heap, 0, &mut summary) != 0 {
+                in_heaps += summary.cbCommitted;
+                sizes.push((heap == main, summary.cbCommitted));
+            }
+        }
+        sizes.sort_by(|a, b| b.1.cmp(&a.1));
+        for (is_main, bytes) in sizes.iter().take(6) {
+            let what = if *is_main {
+                "process heap"
+            } else {
+                "other heap"
+            };
+            lines.push(format!("{:>7.1} MB  {what}", mb(*bytes)));
+        }
+        lines.push(format!(
+            "{:>7.1} MB  all {} heaps",
+            mb(in_heaps),
+            sizes.len()
+        ));
+        let mut private = 0usize;
+        let mut address = 0usize;
+        let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+        while VirtualQuery(
+            address as *const _,
+            &mut info,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        ) != 0
+        {
+            if info.State == MEM_COMMIT && info.Type == MEM_PRIVATE {
+                private += info.RegionSize;
+            }
+            let next = (info.BaseAddress as usize).saturating_add(info.RegionSize);
+            if next <= address {
+                break;
+            }
+            address = next;
+        }
+        lines.push(format!(
+            "{:>7.1} MB  private memory outside heaps (mimalloc, thread stacks, drivers)",
+            mb(private.saturating_sub(in_heaps))
+        ));
+    }
+    lines
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn breakdown_lines() -> Vec<String> {
+    Vec::new()
 }
 
 /// CPU time this process has used so far (user + system), in seconds.

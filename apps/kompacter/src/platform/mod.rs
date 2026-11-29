@@ -498,11 +498,11 @@ pub fn tune_allocator() {
 /// compress or when the panel hides. Allocators keep freed memory for reuse, so a big
 /// job would otherwise leave the idle tray app as large as it was at its peak.
 pub fn release_memory() {
-    // macOS and Windows: the app's own allocator (mimalloc) decommits its free pages now.
-    // It does so per thread, so the GIF encoder's thread pool, idle for the rest of the
-    // app's life once it exists, is asked too. The system allocator below still serves
-    // the system's own libraries.
-    #[cfg(any(target_os = "macos", windows))]
+    // macOS: the app's own allocator (mimalloc) decommits its free pages now. It does so
+    // per thread, so the GIF encoder's thread pool, idle for the rest of the app's life
+    // once it exists, is asked too. The system allocator below still serves the system's
+    // own frameworks.
+    #[cfg(target_os = "macos")]
     {
         fn collect() {
             // SAFETY: only frees memory no allocation uses.

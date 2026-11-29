@@ -60,18 +60,16 @@ slint = { version = "1.19", default-features = false, features = [
 [target.'cfg(windows)'.dependencies]
 slint = { version = "1.19", default-features = false, features = ["renderer-skia"] }
 
-[target.'cfg(any(target_os = "macos", windows))'.dependencies]
-# The app's allocator on macOS and Windows. macOS's own kept a big job's memory for good
-# (the hidden app stayed at its peak, 270 MB after a 12 MP picture); Windows' heap held
-# 5-10 MB more or less after each job, at random. mimalloc hands freed pages back
-# (decommitted, which Task Manager and Activity Monitor count), at once after a job: see
-# platform::release_memory. Linux keeps glibc's, which measured leaner there.
+[target.'cfg(target_os = "macos")'.dependencies]
+# The app's allocator on macOS, where the system's kept a big job's memory for good (the
+# hidden app stayed at its peak, 270 MB after a 12 MP picture). mimalloc hands freed
+# pages back (MADV_FREE_REUSABLE, which Activity Monitor counts), at once after a job:
+# see platform::release_memory. Linux and Windows keep their own allocators, which
+# measured leaner there (on Windows mimalloc started 8-10 MB higher and stayed so).
 mimalloc = { version = "0.1.52", default-features = false }
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 # Already built for gifski: asks the GIF encoder's idle threads to give memory back.
 rayon = "1"
-
-[target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
