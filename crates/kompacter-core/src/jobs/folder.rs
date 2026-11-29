@@ -343,8 +343,8 @@ impl Read for ArchiveReader<'_> {
     }
 }
 
-/// 7z: LZMA2 (level 6: much smaller than zip for documents and programs, ~100 MB of RAM
-/// while working); media is stored as-is, since it's already compressed.
+/// 7z: LZMA2 (level 6: much smaller than zip for documents and programs, up to ~100 MB of
+/// RAM while working); media is stored as-is, since it's already compressed.
 fn write_7z(out: &mut File, entries: &[Entry], cancel: &AtomicBool) -> Result<()> {
     use sevenz_rust2::encoder_options::{EncoderOptions, Lzma2Options};
     use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod};
@@ -354,8 +354,14 @@ fn write_7z(out: &mut File, entries: &[Entry], cancel: &AtomicBool) -> Result<()
         let method = if *stored {
             EncoderConfiguration::new(EncoderMethod::COPY)
         } else {
+            // LZMA2 never looks back further than the start of the file, so a file smaller than
+            // level 6's 8 MiB dictionary gets one just big enough: the same compression, with an
+            // encoder that needs far less memory.
+            let size = std::fs::metadata(file)?.len();
+            let mut lzma2 = Lzma2Options::from_level(6);
+            lzma2.set_dictionary_size(size.clamp(64 << 10, 8 << 20).next_power_of_two() as u32);
             EncoderConfiguration::new(EncoderMethod::LZMA2)
-                .with_options(EncoderOptions::Lzma2(Lzma2Options::from_level(6)))
+                .with_options(EncoderOptions::Lzma2(lzma2))
         };
         w.set_content_methods(vec![method]);
         w.push_archive_entry(
