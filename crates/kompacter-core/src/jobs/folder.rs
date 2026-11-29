@@ -155,7 +155,13 @@ fn shrink_and_pack(
             let out_base = staging.path().join(format!("{i}"));
             let mut p = scaled(&mut *progress, slice(step as f32), slice(step as f32 + 1.0));
             // If one file can't be shrunk, keep the original; the final size check decides.
-            if let Ok(out) = fit_media(ctx, info, None, share, &out_base, &mut p) {
+            // Only a smaller copy is any use (a nested archive can come back over its share).
+            let smaller =
+                |o: &PathBuf| std::fs::metadata(o).is_ok_and(|m| m.len() < info.size_bytes);
+            if let Some(out) = fit_media(ctx, info, None, share, &out_base, &mut p)
+                .ok()
+                .filter(smaller)
+            {
                 if !keep_names {
                     if let Some(ext) = out.extension() {
                         zip_name = rel.with_extension(ext);
@@ -643,14 +649,16 @@ fn is_media(k: MediaKind) -> bool {
     matches!(k, MediaKind::Video | MediaKind::Audio | MediaKind::Image)
 }
 
-/// Media, documents (PDF, Office) and glTF models can be shrunk; everything else is
-/// packed as-is.
+/// Media, documents (PDF, Office), glTF models and zip/7z archives (opened, their
+/// contents shrunk) can be shrunk; everything else is packed as-is.
 fn shrinkable(i: &MediaInfo) -> bool {
     is_media(i.kind) || shrinkable_file(&i.path)
 }
 
 fn shrinkable_file(p: &Path) -> bool {
-    super::docs::kind(p).is_some() || super::model::kind(p).is_some()
+    super::docs::kind(p).is_some()
+        || super::model::kind(p).is_some()
+        || super::archive::kind(p).is_some()
 }
 
 /// Every file in the folder (relative and absolute path) with its probe.

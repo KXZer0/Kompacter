@@ -535,6 +535,7 @@ impl Engine {
             audio_format: opts.audio_format,
             image_format: opts.image_format,
             archive: opts.archive,
+            depth: 0,
         };
         if opts.split && opts.mode == Mode::Fit {
             let parts = match info.kind {

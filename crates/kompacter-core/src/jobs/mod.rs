@@ -34,6 +34,8 @@ pub(crate) struct Ctx<'a> {
     pub audio_format: AudioFormat,
     pub image_format: ImageFormat,
     pub archive: ArchiveFormat,
+    /// How many archives deep this job is (an archive inside an archive...).
+    pub depth: u8,
 }
 
 /// Compress one media file to fit `target` bytes.

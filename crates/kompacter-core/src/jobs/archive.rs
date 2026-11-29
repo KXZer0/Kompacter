@@ -19,6 +19,10 @@ use crate::ArchiveFormat;
 /// Never unpack more than this (a small zip can claim to hold terabytes).
 const MAX_UNPACKED: u64 = 32 * 1024 * 1024 * 1024;
 
+/// Archives inside archives are opened this many levels deep, not further: a zip can
+/// hold itself, endlessly.
+const MAX_DEPTH: u8 = 3;
+
 /// Archives we can open, by extension.
 pub(crate) fn kind(path: &Path) -> Option<ArchiveFormat> {
     let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
@@ -37,6 +41,9 @@ pub(crate) fn fit(
     progress: Progress,
 ) -> Result<PathBuf> {
     let format = kind(path).ok_or_else(|| Error::Unsupported("not a zip or 7z".into()))?;
+    if ctx.depth >= MAX_DEPTH {
+        return Err(Error::Unsupported("archive nested too deep".into()));
+    }
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().join("open");
     std::fs::create_dir(&dir)?;
@@ -47,6 +54,7 @@ pub(crate) fn fit(
     progress(0.05);
     let inner = Ctx {
         archive: format,
+        depth: ctx.depth + 1,
         ..*ctx
     };
     let mut p = scaled(&mut *progress, 0.05, 1.0);
