@@ -42,6 +42,9 @@ const ROUNDS: [CompressionPreference; 4] = [
 ];
 /// Growth allowed from the second round's average hidden reading to the last round's.
 const ROUND_SLACK_MB: f64 = 8.0;
+/// The same for what Rust code itself holds (the app, Slint, the engine), counted exactly:
+/// a leak in our own code shows here whatever the system's caches do.
+const RUST_SLACK_MB: f64 = 2.0;
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
 /// Hidden readings: the lowest from `SETTLE_FROM` to `SETTLE_UNTIL` after hiding.
 const SETTLE_FROM: Duration = Duration::from_secs(5);
@@ -90,6 +93,10 @@ struct Test {
     hidden_rust: Vec<Vec<f64>>,
     /// Hidden readings after each show/hide cycle.
     cycles: Vec<f64>,
+    /// macOS, for the record: the same cycles with the window dropped on every hide (as it
+    /// used to be), to show which part of the system kept memory for each new window.
+    dropping: bool,
+    drop_cycles: Vec<f64>,
     /// Hidden readings per file, in rounds.
     hidden: Vec<Vec<f64>>,
     peak: f64,
@@ -136,6 +143,8 @@ pub fn start(app: &Rc<App>, list: &str) {
         low: f64::INFINITY,
         low_rust: 0.0,
         cycles: Vec::new(),
+        dropping: false,
+        drop_cycles: Vec::new(),
         peak: 0.0,
         failed: None,
         idle_cpu: 0.0,
@@ -202,17 +211,42 @@ fn tick(app: &Rc<App>, test: &Rc<RefCell<Test>>) {
         }
         Step::CycleHidden if settled => {
             let low = t.low;
-            t.cycles.push(low);
-            if t.cycles.len() < CYCLES {
+            if t.dropping {
+                t.drop_cycles.push(low);
+            } else {
+                t.cycles.push(low);
+            }
+            if !t.dropping && t.cycles.len() < CYCLES || t.dropping && t.drop_cycles.len() < CYCLES
+            {
                 app.show_with(false);
                 next(&mut t, Step::CycleShown);
-            } else {
+            } else if !t.dropping {
                 println!(
                     "selftest: hidden after {CYCLES} show/hide cycles: {:.1} MB, first {:.1} MB ({})",
                     low,
                     t.cycles[0],
                     split(low, t.low_rust)
                 );
+                if cfg!(target_os = "macos") {
+                    breakdown("before cycles that drop the window (for the record)");
+                    // Slint reads this on every hide.
+                    std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1");
+                    t.dropping = true;
+                    app.show_with(false);
+                    next(&mut t, Step::CycleShown);
+                } else {
+                    next(&mut t, Step::Open);
+                }
+            } else {
+                println!(
+                    "selftest: hidden after {CYCLES} cycles that drop the window: {:.1} MB, first {:.1} MB ({}; for the record, not judged)",
+                    low,
+                    t.drop_cycles[0],
+                    split(low, t.low_rust)
+                );
+                breakdown("after them");
+                std::env::remove_var("SLINT_DESTROY_WINDOW_ON_HIDE");
+                t.dropping = false;
                 next(&mut t, Step::Open);
             }
         }
@@ -370,6 +404,14 @@ fn finish(test: &Rc<RefCell<Test>>) {
         if rounds.len() > 2 && last - second > ROUND_SLACK_MB {
             problems.push(format!(
                 "the hidden app kept growing: {:.1} MB more on average in the last round than in the second ({second:.1} → {last:.1} MB)",
+                last - second
+            ));
+        }
+    }
+    if let (Some(&second), Some(&last)) = (rust.get(1), rust.last()) {
+        if rust.len() > 2 && last - second > RUST_SLACK_MB {
+            problems.push(format!(
+                "the app's own objects kept growing: {:.1} MB more on average in the last round than in the second ({second:.1} → {last:.1} MB)",
                 last - second
             ));
         }
