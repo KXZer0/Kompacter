@@ -11,7 +11,7 @@ name: Memory test
 # tools/selftest/run.sh.
 on:
   pull_request:
-    paths:
+    paths: &code
       - apps/**
       - crates/**
       - Cargo.lock
@@ -20,6 +20,7 @@ on:
       - .github/actions/**
   push:
     branches: [main]
+    paths: *code
   workflow_dispatch:
 
 permissions:

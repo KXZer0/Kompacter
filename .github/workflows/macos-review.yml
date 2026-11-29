@@ -3,7 +3,15 @@ name: macOS review build
 on:
   push:
     branches: [main]
+    # Markdown files and the README's demo recordings alone don't run this.
+    # settings.gif stays in: crates/kompacter-core/tests/image_candidates.rs reads it.
+    paths: &code
+      - "**"
+      - "!**.md"
+      - "!docs/media/**"
+      - "docs/media/settings.gif"
   pull_request:
+    paths: *code
   workflow_dispatch:
 
 permissions:
