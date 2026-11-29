@@ -498,12 +498,21 @@ pub fn tune_allocator() {
 /// compress or when the panel hides. Allocators keep freed memory for reuse, so a big
 /// job would otherwise leave the idle tray app as large as it was at its peak.
 pub fn release_memory() {
-    // macOS: the app's own allocator (mimalloc) decommits its free pages now. The system
-    // allocator below still serves the system frameworks.
-    #[cfg(target_os = "macos")]
-    // SAFETY: only frees memory no allocation uses.
-    unsafe {
-        libmimalloc_sys::mi_collect(true);
+    // macOS and Windows: the app's own allocator (mimalloc) decommits its free pages now.
+    // It does so per thread, so the GIF encoder's thread pool, idle for the rest of the
+    // app's life once it exists, is asked too. The system allocator below still serves
+    // the system's own libraries.
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        fn collect() {
+            // SAFETY: only frees memory no allocation uses.
+            unsafe { libmimalloc_sys::mi_collect(true) }
+        }
+        // Queued, not waited for: a GIF may still be encoding on those threads.
+        if kompacter_core::thread_pool_used() {
+            rayon::spawn_broadcast(|_| collect());
+        }
+        collect();
     }
     // glibc: also trims the worker threads' arenas, not just the top of the heap.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]

@@ -49,6 +49,18 @@ pub enum Mode {
 
 pub use jobs::gif::MAX_GIF_SECONDS;
 
+/// Set once gifski has run: its quantizer works on rayon's global thread pool, which then
+/// stays for the life of the process.
+pub(crate) static THREAD_POOL_USED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whether rayon's global thread pool may exist (a GIF was made). Its idle threads keep
+/// what they freed in their own allocator caches until they run again, so an app that
+/// gives memory back has to ask them too (see the app's `release_memory`).
+pub fn thread_pool_used() -> bool {
+    THREAD_POOL_USED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Encoder speed vs. efficiency.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

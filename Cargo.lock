@@ -2878,6 +2878,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-service-management",
  "png",
+ "rayon",
  "rfd",
  "serde",
  "serde_json",

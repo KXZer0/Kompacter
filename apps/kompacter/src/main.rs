@@ -11,8 +11,8 @@ mod app;
 mod frontend;
 mod platform;
 
-/// See the macOS dependencies in Cargo.toml.
-#[cfg(target_os = "macos")]
+/// See the macOS and Windows dependencies in Cargo.toml.
+#[cfg(any(target_os = "macos", windows))]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

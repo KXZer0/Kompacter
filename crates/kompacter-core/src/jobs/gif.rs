@@ -170,6 +170,7 @@ fn encode(
     };
     let mut file = BufWriter::new(File::create(out)?);
     ctx.ff.stream(&a, ctx.cancel, |stdout| {
+        crate::THREAD_POOL_USED.store(true, std::sync::atomic::Ordering::Relaxed);
         let (collector, writer) = gifski::new(settings).map_err(gif_error)?;
         let written = AtomicUsize::new(0);
         let mut report = || {

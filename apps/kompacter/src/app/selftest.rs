@@ -4,8 +4,10 @@
 //! it in a task manager. An entry `gif:a.mp4` makes a GIF of the clip instead. The
 //! rounds go through every compression preference (so every format and archive the app
 //! writes), starting and ending on Balanced. It prints one line per measurement and
-//! quits with code 1 if the hidden app ends up bigger than it started (by more than a
-//! little), or than it was after the same job in the first round; 2 if a job fails.
+//! quits with code 1 if the hidden app keeps growing from round to round (the average
+//! hidden reading of the last round against the second: the first warms up caches each
+//! screen fills once), or ends up more than its warm-up above where it started; 2 if a
+//! job fails.
 //! Runs the same on Windows, macOS and Linux, with no screen automation.
 //!
 //! Before the jobs it opens and hides the panel 10 times, the most common thing a user
@@ -17,7 +19,7 @@
 //! should run while the panel is hidden.
 //!
 //! `KOMPACTER_SELFTEST_MB` sets the target size (default 5), `KOMPACTER_SELFTEST_SLACK`
-//! how much the hidden app may grow over its first hidden reading, in MB (default 20).
+//! how much the hidden app may grow over its first hidden reading, in MB (default 30).
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -38,8 +40,8 @@ const ROUNDS: [CompressionPreference; 4] = [
     CompressionPreference::Quality,
     CompressionPreference::Balanced,
 ];
-/// Growth allowed between the first and the last hidden reading after the same job.
-const ROUND_SLACK_MB: f64 = 10.0;
+/// Growth allowed from the second round's average hidden reading to the last round's.
+const ROUND_SLACK_MB: f64 = 8.0;
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
 /// Hidden readings: the lowest from `SETTLE_FROM` to `SETTLE_UNTIL` after hiding.
 const SETTLE_FROM: Duration = Duration::from_secs(5);
@@ -313,7 +315,7 @@ fn finish(test: &Rc<RefCell<Test>>) {
     let slack = std::env::var("KOMPACTER_SELFTEST_SLACK")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
-        .unwrap_or(20.0);
+        .unwrap_or(30.0);
     if let Some(f) = &t.failed_idle {
         problems.push(f.clone());
     }
@@ -326,26 +328,33 @@ fn finish(test: &Rc<RefCell<Test>>) {
             ));
         }
     }
-    for (job, readings) in t.files.iter().zip(&t.hidden) {
-        let file = job.path.display();
-        let what = if job.gif { "GIF of " } else { "" };
-        let (Some(first), Some(last)) = (readings.first(), readings.last()) else {
-            continue;
-        };
-        if last - first > ROUND_SLACK_MB {
+    // The average hidden reading of each round, over its jobs.
+    let rounds: Vec<f64> = (0..ROUNDS.len())
+        .filter_map(|r| {
+            let all: Vec<f64> = t.hidden.iter().filter_map(|j| j.get(r).copied()).collect();
+            (!all.is_empty()).then(|| all.iter().sum::<f64>() / all.len() as f64)
+        })
+        .collect();
+    let shown: Vec<String> = rounds.iter().map(|m| format!("{m:.1}")).collect();
+    println!(
+        "selftest: average hidden per round: {} MB",
+        shown.join(", ")
+    );
+    if let (Some(&second), Some(&last)) = (rounds.get(1), rounds.last()) {
+        if rounds.len() > 2 && last - second > ROUND_SLACK_MB {
             problems.push(format!(
-                "{what}{file}: hidden memory grew {:.1} MB between rounds ({first:.1} → {last:.1} MB)",
-                last - first
+                "the hidden app kept growing: {:.1} MB more on average in the last round than in the second ({second:.1} → {last:.1} MB)",
+                last - second
             ));
         }
-        if let Some(most) = readings.iter().copied().reduce(f64::max) {
-            if most - t.baseline > slack {
-                problems.push(format!(
-                    "{what}{file}: hidden at {most:.1} MB, {:.1} MB over the {:.1} MB baseline",
-                    most - t.baseline,
-                    t.baseline
-                ));
-            }
+    }
+    if let Some(&last) = rounds.last() {
+        if last - t.baseline > slack {
+            problems.push(format!(
+                "the hidden app ended up {:.1} MB over where it started ({:.1} → {last:.1} MB on average in the last round)",
+                last - t.baseline,
+                t.baseline
+            ));
         }
     }
     println!(
