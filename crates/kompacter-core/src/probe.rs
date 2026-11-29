@@ -178,6 +178,11 @@ pub(crate) fn classify(path: &Path, size_bytes: u64, json: &Value) -> Option<Med
     // a 0×0 stream. A picture with no size isn't one; leave the file as an ordinary file
     // (compressed in archives, not "shrunk" as an image).
     let video = video.filter(|v| !(format_name == "image2" && (v.width == 0 || v.height == 0)));
+    // ffmpeg's "tty" demuxer renders text files (.txt, .nfo, .asc, .diz...) as ANSI art:
+    // a plain text file came back as a 640x400 video lasting minutes. Text is text.
+    if format_name == "tty" {
+        return None;
+    }
     let audio = audio_json.map(|s| AudioStream {
         codec: s["codec_name"].as_str().unwrap_or("").into(),
         bitrate_kbps: bits_per_second(s).map(|b| (b / 1000) as u32),
@@ -462,5 +467,15 @@ mod tests {
         });
         let info = classify(Path::new("a.webp"), 2032, &anim).unwrap();
         assert_eq!(info.kind, MediaKind::Image);
+    }
+
+    #[test]
+    fn a_text_file_read_as_ansi_art_is_not_a_video() {
+        let txt = json!({
+            "format": {"format_name": "tty", "duration": "1148.16"},
+            "streams": [{"codec_type": "video", "codec_name": "ansi", "width": 640, "height": 400,
+                         "avg_frame_rate": "25/1", "disposition": {"attached_pic": 0}}]
+        });
+        assert!(classify(Path::new("notes.txt"), 6_888_896, &txt).is_none());
     }
 }
