@@ -20,6 +20,13 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request cancels this run, so only the latest commit is
+# tested. Pushes to main, tags, schedules and manual runs get a group of their own (the
+# run id) and always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   update:
     name: Update (${{ matrix.os }})
@@ -28,6 +35,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-26.04]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

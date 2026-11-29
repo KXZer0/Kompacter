@@ -3,12 +3,28 @@ name: CI
 on:
   push:
     branches: [main]
+    # Markdown files and the README's demo recordings alone don't run this.
+    # settings.gif stays in: crates/kompacter-core/tests/image_candidates.rs reads it.
+    paths: &code
+      - "**"
+      - "!**.md"
+      - "!docs/media/**"
+      - "docs/media/settings.gif"
   pull_request:
+    paths: *code
+
+# A newer push to the same pull request cancels this run, so only the latest commit is
+# tested. Pushes to main, tags, schedules and manual runs get a group of their own (the
+# run id) and always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   engine:
     name: Engine + app (tests + lint, Linux)
     runs-on: ubuntu-26.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -27,6 +43,7 @@ jobs:
   app:
     name: App (Windows build + lint + tests)
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -50,6 +67,7 @@ jobs:
           - name: macOS
             os: macos-latest
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
