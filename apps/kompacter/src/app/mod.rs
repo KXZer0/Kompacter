@@ -856,8 +856,10 @@ pub(crate) fn start() -> Result<(), slint::PlatformError> {
     // starts. On Windows only with GPU drawing: Direct3D 12 (through wgpu) keeps its
     // graphics memory pools across resizes and reopenings and grows to hundreds of MB,
     // so the window and its device are released while the panel is hidden. Skia raster
-    // (the default) holds almost nothing and keeps its window.
-    #[cfg(not(windows))]
+    // (the default) holds almost nothing and keeps its window. macOS keeps its window
+    // too: a window made again for every show was never all given back (the hidden app
+    // grew 2.3 MB with each one), while the kept one costs the same few MB every time.
+    #[cfg(target_os = "linux")]
     std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1");
     #[cfg(windows)]
     if settings::load().gpu_drawing() {

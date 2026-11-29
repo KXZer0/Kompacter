@@ -310,16 +310,37 @@ pub fn style_panel(view: NonNull<std::ffi::c_void>) {
     window.invalidateShadow();
 }
 
+thread_local! {
+    /// Each Dock icon made once (they're small): not a new image for every change of mood.
+    static DOCK_ICONS: RefCell<Vec<(usize, Retained<NSImage>)>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Shows `png` as the Dock icon, or the app bundle's own icon for `None`.
-pub fn set_dock_icon(png: Option<&[u8]>) {
+pub fn set_dock_icon(png: Option<&'static [u8]>) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let image =
-        png.and_then(|png| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png)));
-    if png.is_some() && image.is_none() {
-        return;
-    }
+    let image = match png {
+        None => None,
+        Some(png) => {
+            let key = png.as_ptr() as usize;
+            let cached = DOCK_ICONS.with_borrow(|icons| {
+                icons
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, i)| i.clone())
+            });
+            let image = cached.or_else(|| {
+                let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png))?;
+                DOCK_ICONS.with_borrow_mut(|icons| icons.push((key, image.clone())));
+                Some(image)
+            });
+            match image {
+                Some(image) => Some(image),
+                None => return,
+            }
+        }
+    };
     // SAFETY: `nil` is documented to restore the bundle's icon.
     unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(image.as_deref()) };
 }

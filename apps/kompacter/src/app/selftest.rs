@@ -8,6 +8,11 @@
 //! little), or than it was after the same job in the first round; 2 if a job fails.
 //! Runs the same on Windows, macOS and Linux, with no screen automation.
 //!
+//! Before the jobs it opens and hides the panel 10 times, the most common thing a user
+//! does, and fails if that alone makes it grow. A hidden reading is the lowest one from
+//! 5 to 15 s after hiding: what the hidden app settles to (memory that a graphics driver
+//! hands back a few seconds late isn't kept).
+//!
 //! After the jobs it stays hidden for 20 s and checks it used (almost) no CPU: nothing
 //! should run while the panel is hidden.
 //!
@@ -36,6 +41,12 @@ const ROUNDS: [CompressionPreference; 4] = [
 /// Growth allowed between the first and the last hidden reading after the same job.
 const ROUND_SLACK_MB: f64 = 10.0;
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
+/// Hidden readings: the lowest from `SETTLE_FROM` to `SETTLE_UNTIL` after hiding.
+const SETTLE_FROM: Duration = Duration::from_secs(5);
+const SETTLE_UNTIL: Duration = Duration::from_secs(15);
+/// Show/hide cycles before the jobs, and how much they may add together.
+const CYCLES: usize = 10;
+const CYCLE_SLACK_MB: f64 = 5.0;
 /// How long the hidden app is watched for CPU use at the end, and how much it may use
 /// (share of one core).
 const IDLE_WATCH: Duration = Duration::from_secs(20);
@@ -46,6 +57,9 @@ enum Step {
     /// Panel shown at start; settle, then hide for the baseline.
     Start,
     Baseline,
+    /// A show/hide cycle with no job: shown, then hidden and settling.
+    CycleShown,
+    CycleHidden,
     Open,
     WaitBig,
     WaitDone,
@@ -67,6 +81,10 @@ struct Test {
     step: Step,
     since: Instant,
     baseline: f64,
+    /// The lowest reading in the current settling window.
+    low: f64,
+    /// Hidden readings after each show/hide cycle.
+    cycles: Vec<f64>,
     /// Hidden readings per file, in rounds.
     hidden: Vec<Vec<f64>>,
     peak: f64,
@@ -109,6 +127,8 @@ pub fn start(app: &Rc<App>, list: &str) {
         step: Step::Start,
         since: Instant::now(),
         baseline: 0.0,
+        low: f64::INFINITY,
+        cycles: Vec::new(),
         peak: 0.0,
         failed: None,
         idle_cpu: 0.0,
@@ -142,17 +162,41 @@ fn tick(app: &Rc<App>, test: &Rc<RefCell<Test>>) {
     let next = |t: &mut Test, step: Step| {
         t.step = step;
         t.since = Instant::now();
+        t.low = f64::INFINITY;
     };
+    if matches!(t.step, Step::Baseline | Step::CycleHidden | Step::Hidden) && waited > SETTLE_FROM {
+        t.low = t.low.min(mem);
+    }
+    let settled = waited > SETTLE_UNTIL;
     match t.step {
         Step::Start if waited > Duration::from_secs(2) => {
             println!("selftest: shown at start: {mem:.1} MB");
             app.close();
             next(&mut t, Step::Baseline);
         }
-        Step::Baseline if waited > Duration::from_secs(5) => {
-            t.baseline = mem;
-            println!("selftest: hidden at start (baseline): {mem:.1} MB");
-            next(&mut t, Step::Open);
+        Step::Baseline if settled => {
+            t.baseline = t.low;
+            println!("selftest: hidden at start (baseline): {:.1} MB", t.baseline);
+            app.show_with(false);
+            next(&mut t, Step::CycleShown);
+        }
+        Step::CycleShown if waited > Duration::from_millis(1500) => {
+            app.close();
+            next(&mut t, Step::CycleHidden);
+        }
+        Step::CycleHidden if settled => {
+            let low = t.low;
+            t.cycles.push(low);
+            if t.cycles.len() < CYCLES {
+                app.show_with(false);
+                next(&mut t, Step::CycleShown);
+            } else {
+                println!(
+                    "selftest: hidden after {CYCLES} show/hide cycles: {:.1} MB (first {:.1} MB)",
+                    low, t.cycles[0]
+                );
+                next(&mut t, Step::Open);
+            }
         }
         Step::Open => {
             if t.job >= t.files.len() * ROUNDS.len() {
@@ -246,11 +290,12 @@ fn tick(app: &Rc<App>, test: &Rc<RefCell<Test>>) {
             drop(t);
             finish(test);
         }
-        // After the hidden app's second clean-up (3 s after hiding, see `hide_now`).
-        Step::Hidden if waited > Duration::from_secs(5) => {
+        // Settled: after the hidden app's second clean-up too (3 s after hiding).
+        Step::Hidden if settled => {
             let i = t.job % t.files.len();
-            t.hidden[i].push(mem);
-            println!("selftest:   hidden: {mem:.1} MB");
+            let low = t.low;
+            t.hidden[i].push(low);
+            println!("selftest:   hidden: {low:.1} MB");
             t.job += 1;
             next(&mut t, Step::Open);
         }
@@ -271,6 +316,15 @@ fn finish(test: &Rc<RefCell<Test>>) {
         .unwrap_or(20.0);
     if let Some(f) = &t.failed_idle {
         problems.push(f.clone());
+    }
+    if let (Some(first), Some(last)) = (t.cycles.first(), t.cycles.last()) {
+        if last - first > CYCLE_SLACK_MB {
+            problems.push(format!(
+                "opening and hiding the panel {} times added {:.1} MB ({first:.1} → {last:.1} MB)",
+                t.cycles.len(),
+                last - first
+            ));
+        }
     }
     for (job, readings) in t.files.iter().zip(&t.hidden) {
         let file = job.path.display();

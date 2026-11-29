@@ -587,9 +587,9 @@ impl App {
     fn hide_now(self: &Rc<Self>) {
         let ui = self.ui();
         let _ = ui.hide();
-        // Slint drops the window and its renderer on hide outside Windows, and on Windows
-        // with GPU drawing (see `app::start`), so the next show makes a new one.
-        if !cfg!(windows) || self.gpu_drawing {
+        // Slint drops the window and its renderer on hide on Linux, and on Windows with
+        // GPU drawing (see `app::start`), so the next show makes a new one.
+        if cfg!(target_os = "linux") || (cfg!(windows) && self.gpu_drawing) {
             self.motion.remade.set(true);
             self.motion.remade_focus.set(false);
         }
