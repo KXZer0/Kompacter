@@ -833,6 +833,135 @@ fn short_clip_becomes_a_gif_that_fits() {
 }
 
 #[test]
+fn gif_is_a_looping_animation_that_decodes_cleanly() {
+    if !have_ffmpeg() {
+        return eprintln!("ffmpeg missing, skipping");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("clip.mp4");
+    gen(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=640x360:rate=25:duration=3",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+        ],
+        &src,
+    );
+    let engine = Engine::default();
+    let target = 700 * KB;
+    let mut opts = Options::new(target);
+    opts.mode = Mode::Gif;
+    opts.out_dir = Some(dir.path().join("out"));
+    let mut last = 0.0;
+    let res = engine
+        .compress(
+            &src,
+            &opts,
+            &mut |p| {
+                assert!((0.0..=1.0).contains(&p), "progress {p}");
+                last = p;
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert!(
+        res.fits && res.output_bytes <= target,
+        "{} bytes",
+        res.output_bytes
+    );
+    assert_eq!(last, 1.0);
+
+    // A whole GIF89a that loops forever.
+    let gif = std::fs::read(&res.path).unwrap();
+    assert_eq!(&gif[..6], b"GIF89a");
+    assert!(gif.windows(11).any(|w| w == b"NETSCAPE2.0"), "no loop");
+    assert_eq!(gif.last(), Some(&0x3b), "no trailer");
+    let decode = Command::new(Ffmpeg::default().ffmpeg)
+        .args(["-hide_banner", "-v", "error", "-i"])
+        .arg(&res.path)
+        .args(["-f", "null", "-"])
+        .output()
+        .unwrap();
+    assert!(decode.status.success());
+    assert!(
+        decode.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&decode.stderr)
+    );
+
+    // It moves, at the source's shape, for as long as the clip.
+    let frames = Command::new(Ffmpeg::default().ffprobe)
+        .args(["-v", "error", "-count_frames", "-select_streams", "v:0"])
+        .args(["-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
+        .arg(&res.path)
+        .output()
+        .unwrap();
+    let frames: u32 = String::from_utf8_lossy(&frames.stdout)
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(frames > 10, "{frames} frames");
+    let info = engine.probe(&res.path).unwrap();
+    let v = info.video.unwrap();
+    assert!((120..=640).contains(&v.width), "width {}", v.width);
+    assert!((v.height as f64 - v.width as f64 * 9.0 / 16.0).abs() <= 2.0);
+    assert!((2.5..=3.5).contains(&info.duration), "{} s", info.duration);
+}
+
+#[test]
+fn cancelling_a_gif_stops_at_once_and_leaves_nothing() {
+    if !have_ffmpeg() {
+        return eprintln!("ffmpeg missing, skipping");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("clip.mp4");
+    gen(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1280x720:rate=30:duration=20",
+            "-vf",
+            "noise=alls=30:allf=t",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+        ],
+        &src,
+    );
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let mut opts = Options::new(5 * MB);
+    opts.mode = Mode::Gif;
+    opts.out_dir = Some(out.clone());
+    let cancel = AtomicBool::new(false);
+    let mut cancelled_at = None;
+    let result = Engine::default().compress(
+        &src,
+        &opts,
+        &mut |p| {
+            // Partway into the first encode: ffmpeg and gifski are both busy.
+            if p > 0.05 && cancelled_at.is_none() {
+                cancel.store(true, Ordering::Relaxed);
+                cancelled_at = Some(Instant::now());
+            }
+        },
+        &cancel,
+    );
+    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+    let waited = cancelled_at.expect("no progress").elapsed();
+    assert!(waited < Duration::from_secs(3), "took {waited:?}");
+    // No GIF and no staging folder left behind.
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+}
+
+#[test]
 fn portrait_video_stays_upright() {
     if !have_ffmpeg() {
         return eprintln!("ffmpeg missing, skipping");
@@ -1105,7 +1234,7 @@ fn avif_photo_is_read_as_a_picture() {
 }
 
 #[test]
-fn text_that_zip_cant_fit_goes_7z() {
+fn text_that_zip_cant_fit_goes_zopfli_then_7z() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("server.log");
     // Log-like text: repetitive enough for both, but LZMA finds far more than deflate.
@@ -1139,11 +1268,17 @@ fn text_that_zip_cant_fit_goes_7z() {
     let engine = Engine::default();
     let zipped = run(&engine, &src, &Options::new(size - 1));
     assert_eq!(zipped.path.extension().unwrap(), "zip");
-    let res = run(&engine, &src, &Options::new(zipped.output_bytes - 1));
+    // A byte under the plain zip: the same zip packed again with Zopfli (still a .zip).
+    let squeezed = run(&engine, &src, &Options::new(zipped.output_bytes - 1));
+    assert!(squeezed.fits);
+    assert_eq!(squeezed.path.extension().unwrap(), "zip");
+    assert!(squeezed.output_bytes < zipped.output_bytes);
+    // Under even that: 7z.
+    let res = run(&engine, &src, &Options::new(squeezed.output_bytes - 1));
     assert!(
         res.fits,
-        "{} vs zip {}",
-        res.output_bytes, zipped.output_bytes
+        "{} vs zip {} / Zopfli zip {}",
+        res.output_bytes, zipped.output_bytes, squeezed.output_bytes
     );
     assert_eq!(res.path.extension().unwrap(), "7z");
 }
@@ -1470,4 +1605,122 @@ fn hdr_previews_are_tone_mapped_like_the_result() {
     let info = engine.probe(&partial).unwrap();
     assert!(info.video.as_ref().unwrap().hdr.is_some());
     assert_eq!(engine.frame_at(&info, 1.0, 90).unwrap().rgb.len(), 1);
+}
+
+#[test]
+fn a_folder_of_text_bigger_than_the_limit_zips_under_it_with_zopfli() {
+    use std::io::Write;
+    if !have_ffmpeg() {
+        return eprintln!("ffmpeg missing, skipping");
+    }
+    // Real text: this crate's own sources (.rs, which ffprobe takes for Sun Raster images).
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("sources");
+    std::fs::create_dir(&folder).unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut raw = 0;
+    for entry in std::fs::read_dir(src.join("jobs"))
+        .unwrap()
+        .chain(std::fs::read_dir(&src).unwrap())
+    {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "rs") {
+            raw += std::fs::copy(&path, folder.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    // What the best ordinary Deflate makes of it.
+    let plain = dir.path().join("plain.zip");
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&plain).unwrap());
+    let opts = zip::write::SimpleFileOptions::default().compression_level(Some(9));
+    for entry in std::fs::read_dir(&folder).unwrap() {
+        let path = entry.unwrap().path();
+        z.start_file(
+            format!("sources/{}", path.file_name().unwrap().to_string_lossy()),
+            opts,
+        )
+        .unwrap();
+        z.write_all(&std::fs::read(&path).unwrap()).unwrap();
+    }
+    z.finish().unwrap();
+    let plain = std::fs::metadata(&plain).unwrap().len();
+
+    // A limit below the raw size and below what plain Deflate reaches: only Zopfli fits.
+    // (Zopfli saves about 3-4% on source code, more on data files like JSON or CSV.)
+    let target = plain * 985 / 1000;
+    assert!(raw > target);
+    let res = run(&Engine::default(), &folder, &Options::new(target));
+    assert!(
+        res.fits,
+        "{} of {target} (plain Deflate: {plain})",
+        res.output_bytes
+    );
+    assert_eq!(res.path.extension().unwrap(), "zip");
+    let mut out = zip::ZipArchive::new(std::fs::File::open(&res.path).unwrap()).unwrap();
+    for i in 0..out.len() {
+        let mut f = out.by_index(i).unwrap();
+        let name = f.name().unwrap().to_string();
+        assert_eq!(f.compression(), zip::CompressionMethod::Deflated, "{name}");
+        let mut back = Vec::new();
+        std::io::Read::read_to_end(&mut f, &mut back).unwrap();
+        let name = name.trim_start_matches("sources/").to_string();
+        assert_eq!(back, std::fs::read(folder.join(name)).unwrap());
+    }
+}
+
+#[test]
+fn a_transparent_picture_stays_transparent_as_a_webp() {
+    if !have_ffmpeg() {
+        return eprintln!("ffmpeg missing, skipping");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // Left half transparent (hiding red), right half solid blue, plus noise so it has
+    // to be compressed.
+    let src = dir.path().join("logo.png");
+    gen(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "nullsrc=s=1600x1000,format=rgba,geq=r='255*lt(X,W/2)+random(1)*30':g='random(1)*30':b='255*gte(X,W/2)':a='255*gte(X,W/2)'",
+            "-frames:v",
+            "1",
+        ],
+        &src,
+    );
+    let engine = Engine::default();
+    let size = std::fs::metadata(&src).unwrap().len();
+    // Even when JPEG is preferred: transparency wins.
+    let mut opts = Options::new(size / 4);
+    opts.image_format = kompacter_core::ImageFormat::Jpeg;
+    let res = run(&engine, &src, &opts);
+    assert!(res.fits, "{} of {size}", res.output_bytes);
+    assert_eq!(res.path.extension().unwrap(), "webp");
+    let pixel = |x: u32, y: u32| {
+        let out = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&res.path)
+            .args([
+                "-vf",
+                &format!("format=rgba,crop=2:2:{x}:{y}"),
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .output()
+            .unwrap();
+        out.stdout[..4].to_vec()
+    };
+    let (w, h) = {
+        let info = engine.probe(&res.path).unwrap().video.unwrap();
+        (info.width, info.height)
+    };
+    let transparent = pixel(w / 8, h / 2);
+    assert_eq!(transparent[3], 0, "{transparent:?}");
+    let solid = pixel(w * 7 / 8, h / 2);
+    assert!(
+        solid[3] == 255 && solid[2] > 150 && solid[0] < 100,
+        "{solid:?}"
+    );
 }

@@ -474,10 +474,46 @@ pub const UI_FONT: &str = if cfg!(windows) {
     ""
 };
 
+/// Called first thing, before any thread starts. glibc keeps free memory at the top of
+/// each worker thread's heap ("arena"), where `malloc_trim` doesn't reach:
+/// - It raises its mmap and trim thresholds each time a big buffer is freed (up to 32
+///   and 64 MiB) and then keeps that much: after a big picture the idle app stayed
+///   20-30 MB larger, by a different amount each time. Fixed thresholds stop that:
+///   buffers of 1 MiB or more get mappings of their own, unmapped as soon as they're freed.
+/// - Every new thread can get a heap of its own (up to 8 per core), and each kept a few
+///   MB: the hidden app grew by 16 MB with each GIF (gifski's threads). One heap for all
+///   threads, which `malloc_trim` empties, keeps it flat; the jobs ran as fast (each
+///   thread still has its own small cache in front of it).
+pub fn tune_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: mallopt only sets the allocator's tuning parameters.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 4 << 20);
+        libc::mallopt(libc::M_ARENA_MAX, 1);
+    }
+}
+
 /// Hands memory the allocator holds but no longer uses back to the system, after a
 /// compress or when the panel hides. Allocators keep freed memory for reuse, so a big
 /// job would otherwise leave the idle tray app as large as it was at its peak.
 pub fn release_memory() {
+    // macOS: the app's own allocator (mimalloc) decommits its free pages now. It does so
+    // per thread, so the GIF encoder's thread pool, idle for the rest of the app's life
+    // once it exists, is asked too. The system allocator below still serves the system's
+    // own frameworks.
+    #[cfg(target_os = "macos")]
+    {
+        fn collect() {
+            // SAFETY: only frees memory no allocation uses.
+            unsafe { libmimalloc_sys::mi_collect(true) }
+        }
+        // Queued, not waited for: a GIF may still be encoding on those threads.
+        if kompacter_core::thread_pool_used() {
+            rayon::spawn_broadcast(|_| collect());
+        }
+        collect();
+    }
     // glibc: also trims the worker threads' arenas, not just the top of the heap.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: malloc_trim only reorganises the allocator's own free lists.
@@ -495,10 +531,21 @@ pub fn release_memory() {
         }
     }
     #[cfg(windows)]
-    // SAFETY: compacts the process heap, which is always valid.
-    unsafe {
-        use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact};
-        HeapCompact(GetProcessHeap(), 0);
+    {
+        // Skia, which draws the panel in both modes on Windows, keeps process-wide caches
+        // (decoded images, paths, glyphs) that outlive the window.
+        skia_safe::graphics::purge_all_caches();
+        // Every heap, not only the process heap: system and driver libraries keep their own.
+        // SAFETY: GetProcessHeaps fills at most `heaps.len()` handles, each a live heap.
+        unsafe {
+            use windows_sys::Win32::Foundation::HANDLE;
+            use windows_sys::Win32::System::Memory::{GetProcessHeaps, HeapCompact};
+            let mut heaps: [HANDLE; 64] = [std::ptr::null_mut(); 64];
+            let count = GetProcessHeaps(heaps.len() as u32, heaps.as_mut_ptr()) as usize;
+            for &heap in heaps.iter().take(count) {
+                HeapCompact(heap, 0);
+            }
+        }
     }
 }
 

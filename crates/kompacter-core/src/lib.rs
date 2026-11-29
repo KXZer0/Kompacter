@@ -25,6 +25,8 @@ pub use error::{Error, Result};
 pub use ffmpeg::Ffmpeg;
 pub use formats::{ArchiveFormat, AudioFormat, CompressionPreference, ImageFormat, VideoCodec};
 pub use gpu::Encoder;
+#[doc(hidden)]
+pub use hdr::use_colour_tables;
 pub use jobs::split::MAX_PARTS;
 pub use plan::{Quality, Trim, VideoPlan};
 pub use probe::{Hdr, MediaInfo, MediaKind};
@@ -46,6 +48,18 @@ pub enum Mode {
 }
 
 pub use jobs::gif::MAX_GIF_SECONDS;
+
+/// Set once gifski has run: its quantizer works on rayon's global thread pool, which then
+/// stays for the life of the process.
+pub(crate) static THREAD_POOL_USED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whether rayon's global thread pool may exist (a GIF was made). Its idle threads keep
+/// what they freed in their own allocator caches until they run again, so an app that
+/// gives memory back has to ask them too (see the app's `release_memory`).
+pub fn thread_pool_used() -> bool {
+    THREAD_POOL_USED.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Encoder speed vs. efficiency.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,15 +232,15 @@ impl Engine {
     fn with_preview_tonemap<T>(
         &self,
         info: &MediaInfo,
-        mut make: impl FnMut(bool) -> Result<T>,
+        mut make: impl FnMut(Option<Hdr>) -> Result<T>,
     ) -> Result<T> {
-        let hdr = info.video.as_ref().is_some_and(|v| v.hdr.is_some());
-        if !hdr || !self.can_tonemap() {
-            return make(false);
+        let hdr = info.video.as_ref().and_then(|v| v.hdr);
+        if hdr.is_none() || !self.can_tonemap() {
+            return make(None);
         }
-        match make(true) {
+        match make(hdr) {
             Err(Error::Cancelled) => Err(Error::Cancelled),
-            Err(_) => make(false),
+            Err(_) => make(None),
             ok => ok,
         }
     }
@@ -236,16 +250,16 @@ impl Engine {
     fn stream_preview_tonemap(
         &self,
         info: &MediaInfo,
-        mut run: impl FnMut(bool, &mut bool) -> Result<()>,
+        mut run: impl FnMut(Option<Hdr>, &mut bool) -> Result<()>,
     ) -> Result<()> {
-        let hdr = info.video.as_ref().is_some_and(|v| v.hdr.is_some());
-        if !hdr || !self.can_tonemap() {
-            return run(false, &mut false);
+        let hdr = info.video.as_ref().and_then(|v| v.hdr);
+        if hdr.is_none() || !self.can_tonemap() {
+            return run(None, &mut false);
         }
         let mut delivered = false;
-        match run(true, &mut delivered) {
+        match run(hdr, &mut delivered) {
             Err(Error::Cancelled) => Err(Error::Cancelled),
-            Err(_) if !delivered => run(false, &mut false),
+            Err(_) if !delivered => run(None, &mut false),
             other => other,
         }
     }

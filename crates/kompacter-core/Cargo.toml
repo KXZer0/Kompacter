@@ -18,6 +18,21 @@ flate2 = "1"
 lopdf = { version = "0.47", default-features = false }
 # 7z archives (LZMA2), for the "7z" archive format. Compression only.
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "util"] }
+# GIFs: gifski (AGPL-3.0-or-later) with libimagequant palettes (GPL-3.0-or-later). The
+# library only, without its command-line tool or ffmpeg bindings; ffmpeg still decodes, as
+# a separate program. "gifsicle" is its lossy LZW compression, plain Rust.
+gifski = { version = "1.34", default-features = false, features = ["gifsicle"] }
+# The frame types gifski takes (already its dependencies).
+imgref = "1.11"
+rgb = { version = "0.8.50", default-features = false, features = ["bytemuck"] }
+# JPEG results, encoded in-process (pure Rust; the successor of jpegli-rs). Encoder
+# only, with hybrid trellis quantisation. AGPL-3.0-only, like Kompacter.
+zenjpeg = { version = "0.8.4", default-features = false, features = ["trellis"] }
+# WebP encoded here too (pure Rust, same authors and licence as zenjpeg), so every
+# platform makes WebPs whatever its ffmpeg was built with (Homebrew's has no libwebp).
+zenwebp = { version = "0.4.6", default-features = false, features = ["std", "fast-yuv"] }
+# The encoders' cancellation trait, so a cancelled job stops mid-encode.
+enough = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 lopdf = { version = "0.47", default-features = false }

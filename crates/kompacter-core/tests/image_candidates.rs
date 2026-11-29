@@ -205,16 +205,20 @@ fn animated_webp_becomes_a_gif_or_says_why_not() {
     }
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("animated.webp");
+    // Lossy and big enough that half of it holds a moving GIF (a tiny lossless one
+    // can't, and rightly becomes a still).
     gen(
         &[
             "-f",
             "lavfi",
             "-i",
-            "testsrc=size=160x120:rate=6:duration=2",
+            "testsrc2=size=320x240:rate=10:duration=2",
             "-c:v",
             "libwebp_anim",
             "-lossless",
-            "1",
+            "0",
+            "-quality",
+            "90",
             "-loop",
             "0",
         ],
@@ -222,7 +226,7 @@ fn animated_webp_becomes_a_gif_or_says_why_not() {
     );
     let size = std::fs::metadata(&src).unwrap().len();
     match compress(&src, size / 2, ImageFormat::Auto) {
-        // Newer ffmpeg decodes animated WebP.
+        // Newer ffmpeg decodes animated WebP (ffmpeg 9 with a demuxer of its own).
         Ok(out) => {
             assert_eq!(out.path.extension().unwrap(), "gif");
             assert!(frame_count(&out.path) > 1);
@@ -529,4 +533,78 @@ fn hdr_still_compresses() {
     if engine.can_tonemap() {
         assert_eq!(info.hdr, None);
     }
+}
+
+// --- JPEGs come from the in-process encoder. ---
+
+/// Fully decodes `path` with ffmpeg, failing on any decode error.
+fn decodes_cleanly(path: &Path) {
+    let out = ffmpeg()
+        .args(["-v", "error", "-xerror", "-i"])
+        .arg(path)
+        .args(["-f", "null", "-"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{path:?} doesn't decode");
+    assert!(
+        out.stderr.is_empty(),
+        "{path:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The JPEG's frame header: (marker, width, height, components).
+fn jpeg_frame(jpeg: &[u8]) -> (u8, u16, u16, u8) {
+    assert_eq!(jpeg[..2], [0xff, 0xd8], "SOI");
+    let mut i = 2;
+    while jpeg[i] == 0xff {
+        let marker = jpeg[i + 1];
+        let len = u16::from_be_bytes([jpeg[i + 2], jpeg[i + 3]]) as usize;
+        if matches!(marker, 0xc0..=0xc2) {
+            let s = &jpeg[i + 4..];
+            let h = u16::from_be_bytes([s[1], s[2]]);
+            let w = u16::from_be_bytes([s[3], s[4]]);
+            return (marker, w, h, s[5]);
+        }
+        i += 2 + len;
+    }
+    panic!("no frame header");
+}
+
+#[test]
+fn jpeg_result_is_valid_keeps_the_profile_and_fits() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join("plain.png");
+    noisy("640x480", "", &["-pix_fmt", "rgb24"], &plain);
+    let icc = profile(70_000); // two APP2 segments
+    let src = dir.path().join("profiled.png");
+    std::fs::write(
+        &src,
+        png_with(&std::fs::read(&plain).unwrap(), b"iCCP", &iccp(&icc)),
+    )
+    .unwrap();
+
+    let target = std::fs::metadata(&src).unwrap().len() / 4;
+    let out = compress(&src, target, ImageFormat::Jpeg).unwrap();
+    assert_eq!(out.path.extension().unwrap(), "jpg");
+    assert!(out.output_bytes <= target);
+    assert_eq!(
+        std::fs::metadata(&out.path).unwrap().len(),
+        out.output_bytes
+    );
+    decodes_cleanly(&out.path);
+    let data = std::fs::read(&out.path).unwrap();
+    assert_eq!(jpeg_icc(&data), Some(icc));
+    let (marker, w, h, components) = jpeg_frame(&data);
+    assert_eq!(marker, 0xc2, "progressive");
+    assert_eq!(components, 3);
+    let info = Engine::default().probe(&out.path).unwrap().video.unwrap();
+    assert_eq!((info.width, info.height), (u32::from(w), u32::from(h)));
+    assert_eq!(
+        pixels(&out.path, "rgb24").len(),
+        w as usize * h as usize * 3
+    );
 }

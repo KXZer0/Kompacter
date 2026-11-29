@@ -1,0 +1,53 @@
+name: Install ffmpeg
+description: >
+  ffmpeg and ffprobe on the PATH, the build each platform's app ships or uses: on
+  Windows BtbN's shared GPL build of the newest stable branch (what the installer
+  bundles), on macOS Homebrew's (what the app bundle carries), on Linux the
+  distribution's.
+inputs:
+  token:
+    description: GitHub token, for looking up BtbN's release (Windows).
+    required: true
+  apt-extra:
+    description: More Ubuntu packages to install in the same step (Linux).
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: ffmpeg (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      # The runner's preinstalled Microsoft package source isn't needed, and when it is
+      # unavailable it makes the whole update fail, so leave it out.
+      run: |
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+        sudo apt-get update
+        sudo apt-get install -y ffmpeg ${{ inputs.apt-extra }}
+    # From GitHub rather than Chocolatey, whose feed can be down (it then "succeeds"
+    # with nothing installed).
+    - name: ffmpeg (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        $rel = Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } `
+          "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest"
+        $build = $rel.assets | Where-Object { $_.name -match '^ffmpeg-n(\d+)\.(\d+)-latest-win64-gpl-shared-\d+\.\d+\.zip$' } |
+          Sort-Object { [version]($_.name -replace '^ffmpeg-n(\d+\.\d+)-.*$', '$1') } -Descending |
+          Select-Object -First 1
+        if (-not $build) { throw "No stable win64 GPL shared ffmpeg build found" }
+        Invoke-WebRequest $build.browser_download_url -OutFile "$env:RUNNER_TEMP/ffmpeg.zip"
+        Expand-Archive "$env:RUNNER_TEMP/ffmpeg.zip" -DestinationPath "$env:RUNNER_TEMP/ffmpeg"
+        $bin = (Get-ChildItem "$env:RUNNER_TEMP/ffmpeg" -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+        $bin >> $env:GITHUB_PATH
+        $version = & "$bin/ffmpeg.exe" -hide_banner -version
+        if ($LASTEXITCODE -ne 0) { throw "ffmpeg doesn't start" }
+        $version | Select-Object -First 1
+    - name: ffmpeg (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+      run: brew install ffmpeg

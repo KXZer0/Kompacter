@@ -1,0 +1,67 @@
+name: Memory test
+
+# The app opens and hides its panel 10 times, then compresses a video, an audio file, a
+# picture, a folder and a zip and makes a GIF, once per compression preference (every
+# format and archive it writes) and twice more on Balanced, hiding and reopening the panel
+# between jobs, and measures its own memory: the whole process, and exactly what its own
+# Rust code holds, with the system's breakdown by owner at the start and the end. It fails
+# if either keeps growing between the last two (identical) rounds, if the show/hide cycles
+# alone add memory, or if it ends up more than its warm-up above where it started. The
+# limits are the same on every platform. See apps/kompacter/src/app/selftest.rs and
+# tools/selftest/run.sh.
+on:
+  pull_request:
+    paths:
+      - apps/**
+      - crates/**
+      - Cargo.lock
+      - tools/selftest/**
+      - .github/workflows/memory-test.yml
+      - .github/actions/**
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  memory:
+    name: Memory (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-26.04
+            settings: ""
+          - name: Windows, CPU drawing
+            os: windows-latest
+            settings: ""
+          - name: Windows, GPU drawing
+            os: windows-latest
+            settings: '{"gpuDrawing": true}'
+          - name: macOS
+            os: macos-latest
+            settings: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: memory
+      - uses: ./.github/actions/install-ffmpeg
+        with:
+          token: ${{ github.token }}
+          apt-extra: libfontconfig-dev xvfb libxkbcommon-x11-0 libegl1 libgl1-mesa-dri
+      - run: cargo build --locked -p kompacter
+      - name: Memory self-test
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a tools/selftest/run.sh '${{ matrix.settings }}'
+          else
+            tools/selftest/run.sh '${{ matrix.settings }}'
+          fi

@@ -173,6 +173,16 @@ pub(crate) fn classify(path: &Path, size_bytes: u64, json: &Value) -> Option<Med
             rotated: turns != 0,
         }
     });
+    // ffmpeg's image2 demuxer picks a decoder from the file extension alone, so a text
+    // file can come back as a picture: Rust sources (.rs) read as Sun Raster images, with
+    // a 0×0 stream. A picture with no size isn't one; leave the file as an ordinary file
+    // (compressed in archives, not "shrunk" as an image).
+    let video = video.filter(|v| !(format_name == "image2" && (v.width == 0 || v.height == 0)));
+    // ffmpeg's "tty" demuxer renders text files (.txt, .nfo, .asc, .diz...) as ANSI art:
+    // a plain text file came back as a 640x400 video lasting minutes. Text is text.
+    if format_name == "tty" {
+        return None;
+    }
     let audio = audio_json.map(|s| AudioStream {
         codec: s["codec_name"].as_str().unwrap_or("").into(),
         bitrate_kbps: bits_per_second(s).map(|b| (b / 1000) as u32),
@@ -181,11 +191,12 @@ pub(crate) fn classify(path: &Path, size_bytes: u64, json: &Value) -> Option<Med
 
     // HEIC/HEIF/AVIF photos come through the MP4 demuxer, with no duration and one frame.
     // APNG remains an image so the still-image job can reject frame-dropping conversions.
+    // ffmpeg 9 reads animated WebP with a demuxer of its own ("webp_anim", no duration).
     let one_frame = video_json
         .and_then(|s| s["nb_frames"].as_str())
         .and_then(|n| n.parse::<u64>().ok())
         .is_none_or(|n| n <= 1);
-    let is_image = matches!(format_name, "image2" | "apng")
+    let is_image = matches!(format_name, "image2" | "apng" | "webp_anim")
         || format_name.ends_with("_pipe")
         || (is_heif_like(path) && (duration <= 0.0 || one_frame));
     let kind = match (&video, &audio) {
@@ -320,6 +331,27 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_text_file_that_looks_like_an_image_by_extension_is_not_one() {
+        // What ffprobe reports for a Rust source file (.rs is also Sun Raster's extension).
+        let j = json!({
+            "format": {"format_name": "image2"},
+            "streams": [{"codec_type": "video", "codec_name": "sunrast", "width": 0, "height": 0,
+                         "pix_fmt": "unknown", "disposition": {"attached_pic": 0}}]
+        });
+        assert!(classify(Path::new("main.rs"), 70_000, &j).is_none());
+        // A real picture still is one.
+        let png = json!({
+            "format": {"format_name": "image2"},
+            "streams": [{"codec_type": "video", "codec_name": "png", "width": 640, "height": 480,
+                         "pix_fmt": "rgb24", "disposition": {"attached_pic": 0}}]
+        });
+        assert_eq!(
+            classify(Path::new("a.png"), 9_000, &png).unwrap().kind,
+            MediaKind::Image
+        );
+    }
+
+    #[test]
     fn detects_video_and_skips_cover_art() {
         let j = json!({
             "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2", "duration": "62.5"},
@@ -426,5 +458,24 @@ mod tests {
         let info = classify(Path::new("a.png"), 1, &png).unwrap();
         assert_eq!(info.kind, MediaKind::Image);
         assert!(info.has_alpha);
+
+        // ffmpeg 9's animated WebP demuxer: no duration, still a picture (made a GIF).
+        let anim = json!({
+            "format": {"format_name": "webp_anim"},
+            "streams": [{"codec_type": "video", "codec_name": "webp_anim", "width": 160,
+                         "height": 120, "pix_fmt": "argb", "avg_frame_rate": "6/1"}]
+        });
+        let info = classify(Path::new("a.webp"), 2032, &anim).unwrap();
+        assert_eq!(info.kind, MediaKind::Image);
+    }
+
+    #[test]
+    fn a_text_file_read_as_ansi_art_is_not_a_video() {
+        let txt = json!({
+            "format": {"format_name": "tty", "duration": "1148.16"},
+            "streams": [{"codec_type": "video", "codec_name": "ansi", "width": 640, "height": 400,
+                         "avg_frame_rate": "25/1", "disposition": {"attached_pic": 0}}]
+        });
+        assert!(classify(Path::new("notes.txt"), 6_888_896, &txt).is_none());
     }
 }
