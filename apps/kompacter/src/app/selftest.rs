@@ -524,7 +524,7 @@ fn breakdown_lines() -> Vec<String> {
                 sizes.push((heap == main, summary.cbCommitted));
             }
         }
-        sizes.sort_by(|a, b| b.1.cmp(&a.1));
+        sizes.sort_by_key(|a| std::cmp::Reverse(a.1));
         for (is_main, bytes) in sizes.iter().take(6) {
             let what = if *is_main {
                 "process heap"
