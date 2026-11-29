@@ -1520,7 +1520,23 @@ pub(crate) fn start() -> Result<(), slint::PlatformError> {
             let _ = update::install(ready);
         }
     }
+    end_process();
     Ok(())
+}
+
+/// Windows: once the tray icon is gone and any update has started, let the next
+/// Kompacter start (after "Restart" in Settings, or a launch right after Quit) and end
+/// the process here, without tearing down the window and its renderer first. That
+/// teardown, with GPU drawing, could keep a quitting Kompacter around, invisible but
+/// still holding the single-instance mutex, so every later launch handed over to it and
+/// closed. Settings are saved as they change, so nothing is waiting for it. Elsewhere
+/// this returns and `start` finishes as before.
+fn end_process() {
+    #[cfg(windows)]
+    {
+        sys::release_instance();
+        std::process::exit(0);
+    }
 }
 
 fn set_custom_dir(app: &Rc<App>, dir: PathBuf) {
