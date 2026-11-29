@@ -9,10 +9,18 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request cancels this run, so only the latest commit is
+# tested. Pushes to main, tags, schedules and manual runs get a group of their own (the
+# run id) and always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   review:
     name: macOS app bundle and media fixture
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
