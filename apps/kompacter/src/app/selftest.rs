@@ -4,10 +4,10 @@
 //! it in a task manager. An entry `gif:a.mp4` makes a GIF of the clip instead. The
 //! rounds go through every compression preference (so every format and archive the app
 //! writes), starting and ending on Balanced. It prints one line per measurement and
-//! quits with code 1 if the hidden app keeps growing from round to round (the average
-//! hidden reading of the last round against the second: the first warms up caches each
-//! screen fills once), or ends up more than its warm-up above where it started; 2 if a
-//! job fails.
+//! quits with code 1 if the hidden app keeps growing (the average hidden reading of the
+//! last round against the one before, both the same jobs, for the whole process and for
+//! the app's own objects), or ends up more than its warm-up above where it started; 2 if
+//! a job fails.
 //! Runs the same on Windows, macOS and Linux, with no screen automation.
 //!
 //! Before the jobs it opens and hides the panel 10 times, the most common thing a user
@@ -19,7 +19,9 @@
 //! should run while the panel is hidden.
 //!
 //! `KOMPACTER_SELFTEST_MB` sets the target size (default 5), `KOMPACTER_SELFTEST_SLACK`
-//! how much the hidden app may grow over its first hidden reading, in MB (default 30).
+//! how much the hidden app may grow over its first hidden reading, in MB (default 40: the
+//! system's own one-time caches count here, on macOS the kept window's GPU memory and
+//! the type information it loads for each new kind of file).
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -32,15 +34,17 @@ use slint::{Timer, TimerMode};
 use super::App;
 use crate::frontend::View;
 
-/// One round of jobs per entry, with that preference: every format and archive the app
-/// writes, and the first and last rounds alike, so a leak shows as growth between them.
+/// One round of jobs per entry, with that preference. The first two write every format
+/// and archive the app makes, so every one-time cache is filled (macOS keeps one per new
+/// kind of file put on the clipboard); the last two are the same jobs, so growth between
+/// them is what keeps growing.
 const ROUNDS: [CompressionPreference; 4] = [
-    CompressionPreference::Balanced,
     CompressionPreference::Compatibility,
     CompressionPreference::Quality,
     CompressionPreference::Balanced,
+    CompressionPreference::Balanced,
 ];
-/// Growth allowed from the second round's average hidden reading to the last round's.
+/// Growth allowed between the average hidden readings of the last two (identical) rounds.
 const ROUND_SLACK_MB: f64 = 8.0;
 /// The same for what Rust code itself holds (the app, Slint, the engine), counted exactly:
 /// a leak in our own code shows here whatever the system's caches do.
@@ -93,10 +97,7 @@ struct Test {
     hidden_rust: Vec<Vec<f64>>,
     /// Hidden readings after each show/hide cycle.
     cycles: Vec<f64>,
-    /// macOS, for the record: the same cycles with the window dropped on every hide (as it
-    /// used to be), to show which part of the system kept memory for each new window.
-    dropping: bool,
-    drop_cycles: Vec<f64>,
+
     /// Hidden readings per file, in rounds.
     hidden: Vec<Vec<f64>>,
     peak: f64,
@@ -143,8 +144,6 @@ pub fn start(app: &Rc<App>, list: &str) {
         low: f64::INFINITY,
         low_rust: 0.0,
         cycles: Vec::new(),
-        dropping: false,
-        drop_cycles: Vec::new(),
         peak: 0.0,
         failed: None,
         idle_cpu: 0.0,
@@ -211,42 +210,17 @@ fn tick(app: &Rc<App>, test: &Rc<RefCell<Test>>) {
         }
         Step::CycleHidden if settled => {
             let low = t.low;
-            if t.dropping {
-                t.drop_cycles.push(low);
-            } else {
-                t.cycles.push(low);
-            }
-            if !t.dropping && t.cycles.len() < CYCLES || t.dropping && t.drop_cycles.len() < CYCLES
-            {
+            t.cycles.push(low);
+            if t.cycles.len() < CYCLES {
                 app.show_with(false);
                 next(&mut t, Step::CycleShown);
-            } else if !t.dropping {
+            } else {
                 println!(
                     "selftest: hidden after {CYCLES} show/hide cycles: {:.1} MB, first {:.1} MB ({})",
                     low,
                     t.cycles[0],
                     split(low, t.low_rust)
                 );
-                if cfg!(target_os = "macos") {
-                    breakdown("before cycles that drop the window (for the record)");
-                    // Slint reads this on every hide.
-                    std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1");
-                    t.dropping = true;
-                    app.show_with(false);
-                    next(&mut t, Step::CycleShown);
-                } else {
-                    next(&mut t, Step::Open);
-                }
-            } else {
-                println!(
-                    "selftest: hidden after {CYCLES} cycles that drop the window: {:.1} MB, first {:.1} MB ({}; for the record, not judged)",
-                    low,
-                    t.drop_cycles[0],
-                    split(low, t.low_rust)
-                );
-                breakdown("after them");
-                std::env::remove_var("SLINT_DESTROY_WINDOW_ON_HIDE");
-                t.dropping = false;
                 next(&mut t, Step::Open);
             }
         }
@@ -366,7 +340,7 @@ fn finish(test: &Rc<RefCell<Test>>) {
     let slack = std::env::var("KOMPACTER_SELFTEST_SLACK")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
-        .unwrap_or(30.0);
+        .unwrap_or(40.0);
     if let Some(f) = &t.failed_idle {
         problems.push(f.clone());
     }
@@ -400,19 +374,20 @@ fn finish(test: &Rc<RefCell<Test>>) {
         "selftest: average hidden per round: {} MB",
         shown.join(", ")
     );
-    if let (Some(&second), Some(&last)) = (rounds.get(1), rounds.last()) {
-        if rounds.len() > 2 && last - second > ROUND_SLACK_MB {
+    let last_two = |v: &[f64]| (v.len() == ROUNDS.len()).then(|| (v[v.len() - 2], v[v.len() - 1]));
+    if let Some((before, last)) = last_two(&rounds) {
+        if last - before > ROUND_SLACK_MB {
             problems.push(format!(
-                "the hidden app kept growing: {:.1} MB more on average in the last round than in the second ({second:.1} → {last:.1} MB)",
-                last - second
+                "the hidden app kept growing: {:.1} MB more on average in the last round than in the one before ({before:.1} → {last:.1} MB)",
+                last - before
             ));
         }
     }
-    if let (Some(&second), Some(&last)) = (rust.get(1), rust.last()) {
-        if rust.len() > 2 && last - second > RUST_SLACK_MB {
+    if let Some((before, last)) = last_two(&rust) {
+        if last - before > RUST_SLACK_MB {
             problems.push(format!(
-                "the app's own objects kept growing: {:.1} MB more on average in the last round than in the second ({second:.1} → {last:.1} MB)",
-                last - second
+                "the app's own objects kept growing: {:.1} MB more on average in the last round than in the one before ({before:.1} → {last:.1} MB)",
+                last - before
             ));
         }
     }
