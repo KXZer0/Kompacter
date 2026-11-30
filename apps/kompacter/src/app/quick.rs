@@ -255,6 +255,7 @@ impl App {
         ui.set_file_icon(slint::Image::default());
         ui.set_file_kind("video".into());
         ui.set_done_ok(out.fits);
+        ui.set_done_split(false);
         ui.set_done_title(if copied { "Clip copied" } else { "Clip saved" }.into());
         let ratio = out.original_bytes as f64 / out.output_bytes.max(1) as f64;
         ui.set_done_sub(

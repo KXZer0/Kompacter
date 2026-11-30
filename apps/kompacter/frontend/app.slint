@@ -182,6 +182,8 @@ export component AppWindow inherits Window {
     in property <string> sum-after;
     /// Too long for one good file: how many parts would each fit well (0 = don't offer).
     in property <int> split-count;
+    /// This single file can be split into numbered volumes.
+    in property <bool> split-file;
     /// The result was still too big, and splitting can help.
     in property <bool> done-split;
 
@@ -1409,6 +1411,13 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
                         clicked => { root.open-trim(); }
                     }
+                    if root.split-file: Btn {
+                        text: "Split into parts";
+                        large: true;
+                        horizontal-stretch: 1;
+                        tip: "Make numbered volumes, each under " + root.target-text;
+                        clicked => { root.split(); }
+                    }
                 }
                 if root.foot-text != "" && root.split-count <= 1: Text {
                     y: 206px;
@@ -1556,6 +1565,11 @@ export component AppWindow inherits Window {
                         large: true;
                         clicked => { root.quick-trim(); }
                     }
+                    if root.split-file: Btn {
+                        text: "Split into parts";
+                        large: true;
+                        clicked => { root.split(); }
+                    }
                 }
                 // Paste guard: or paste the original after all.
                 if root.quick-state == 1 && root.guard: HorizontalLayout {
@@ -1610,7 +1624,13 @@ export component AppWindow inherits Window {
                     y: 76px;
                     height: 44px;
                     spacing: 8px;
-                    Btn {
+                    if root.done-split: Btn {
+                        text: "Split into parts";
+                        large: true;
+                        horizontal-stretch: 1;
+                        clicked => { root.split(); }
+                    }
+                    if !root.done-split: Btn {
                         text: "Show in folder";
                         icon: Icons.open;
                         large: true;

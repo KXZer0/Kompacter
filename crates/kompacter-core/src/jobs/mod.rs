@@ -7,6 +7,8 @@ pub(crate) mod folder;
 pub(crate) mod gif;
 pub(crate) mod image;
 pub(crate) mod model;
+mod png;
+mod rar;
 pub(crate) mod split;
 pub(crate) mod video;
 
@@ -34,6 +36,8 @@ pub(crate) struct Ctx<'a> {
     pub audio_format: AudioFormat,
     pub image_format: ImageFormat,
     pub archive: ArchiveFormat,
+    /// How many archives deep this job is (an archive inside an archive...).
+    pub depth: u8,
 }
 
 /// Compress one media file to fit `target` bytes.
@@ -68,7 +72,7 @@ pub(crate) fn fit_media(
                 ok => ok,
             },
             None if archive::kind(&info.path).is_some() => {
-                // Zip / 7z: shrink the media inside, pack it again.
+                // ZIP, 7z, or RAR: shrink the media inside, then repack.
                 match archive::fit(ctx, &info.path, target, out_base, progress) {
                     Err(Error::Cancelled) => Err(Error::Cancelled),
                     Err(_) => folder::zip_single(ctx, &info.path, target, out_base),

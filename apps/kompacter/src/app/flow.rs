@@ -26,6 +26,7 @@ impl App {
         }
         *self.current.borrow_mut() = None;
         self.batch.borrow_mut().clear();
+        self.last_range.set(None);
         ui.set_file_name(file_name(&path).into());
         ui.set_file_icon(slint::Image::default());
         ui.set_chomp(ui.get_chomp() + 1);
@@ -159,6 +160,7 @@ impl App {
                 ui.set_can_trim(false);
                 ui.set_trim_first(false);
                 ui.set_split_count(0);
+                ui.set_split_file(false);
                 ui.set_foot_text(slint::SharedString::new());
                 ui.set_chomp(ui.get_chomp() + 1);
                 *self.batch.borrow_mut() = files.into_iter().map(|(p, _)| p).collect();
@@ -333,8 +335,13 @@ impl App {
         ui.set_compress_label(label.into());
         ui.set_can_trim(can_trim);
         ui.set_trim_first(can_trim && too_long);
-        // Too long to look good in one file: offer splitting it into parts.
-        ui.set_split_count(c.estimate.parts.unwrap_or(0) as i32);
+        let file_volumes = matches!(c.info.kind, MediaKind::Image | MediaKind::Other);
+        ui.set_split_count(if file_volumes {
+            0
+        } else {
+            c.estimate.parts.unwrap_or(0) as i32
+        });
+        ui.set_split_file(file_volumes && over);
         ui.set_foot_text(
             if too_long {
                 "Too long for good quality"
@@ -488,7 +495,7 @@ impl App {
                 let mut out = engine
                     .compress(&path, &opts, &mut on_progress, &cancel)
                     .map_err(|e| e.to_string())?;
-                if !out.untouched && prefs.output == "replace" {
+                if out.fits && !out.untouched && out.parts.is_empty() && prefs.output == "replace" {
                     out.path = output::replace_original(&out.path, &path)?;
                 }
                 // All parts go on the clipboard together: one paste attaches them all.
@@ -590,13 +597,7 @@ impl App {
             (true, false, 0) => "Saved".into(),
             (true, false, n) => format!("Saved {n} parts"),
         };
-        // A folder, video or audio that's still too big can be split into parts.
-        let can_split = !out.fits
-            && parts == 0
-            && matches!(
-                out.kind,
-                MediaKind::Video | MediaKind::Audio | MediaKind::Folder
-            );
+        let can_split = !out.fits && parts == 0;
         ui.set_done_split(can_split);
         let ratio = out.original_bytes as f64 / out.output_bytes.max(1) as f64;
         let mut details = vec![bytes(out.output_bytes)];
@@ -615,11 +616,27 @@ impl App {
         let target = self.target_bytes();
         let sub = if !out.fits && can_split {
             format!("{} · too big for one file", bytes(out.output_bytes))
-        } else if !out.fits {
+        } else if !out.fits && out.untouched {
+            // Nothing Kompacter made was smaller than the file itself (an archive of
+            // things already compressed, a RAR it can't open): it's given back as it is.
+            format!(
+                "{} · couldn't make it smaller, pick a bigger target",
+                bytes(out.output_bytes)
+            )
+        } else if !out.fits && matches!(out.kind, MediaKind::Video | MediaKind::Audio) {
             format!(
                 "{} · trim it or pick a bigger target",
                 bytes(out.output_bytes)
             )
+        } else if !out.fits {
+            // The smallest it could make, still over the limit, shown so it isn't lost.
+            format!(
+                "{} · {:.1}× smaller, still over the limit",
+                bytes(out.output_bytes),
+                ratio
+            )
+        } else if parts > 0 && matches!(out.kind, MediaKind::Image | MediaKind::Other) {
+            format!("{parts} parts · Open .001 with 7-Zip")
         } else if !copied {
             if parts > 0 {
                 "Couldn't copy files. Open the output folder.".into()

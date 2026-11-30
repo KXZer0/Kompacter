@@ -73,6 +73,7 @@ install -d "$(dirname "$icon")"
 python3 "$here/extract_icon.py" "$repo/apps/kompacter/icon.ico" "$icon"
 chmod 644 "$icon"
 install -Dm644 LICENSE "$appdir/usr/share/doc/kompacter/LICENSE"
+install -Dm644 vendor/libarchive/LICENSE.txt "$appdir/usr/share/doc/kompacter/libarchive-LICENSE"
 install -Dm644 "$license" "$appdir/usr/share/doc/kompacter/FFmpeg-LICENSE"
 if [ -f "$ffmpeg_dir/VERSION" ]; then
     install -Dm644 "$ffmpeg_dir/VERSION" "$appdir/usr/share/doc/kompacter/FFmpeg-VERSION"

@@ -80,6 +80,7 @@ jobs:
           $license = Get-ChildItem ffmpeg-dl -Recurse -Filter LICENSE.txt | Select-Object -First 1
           Copy-Item $license.FullName "$dist/FFMPEG-LICENSE.txt"
           Copy-Item LICENSE "$dist/LICENSE.txt"
+          Copy-Item vendor/libarchive/LICENSE.txt "$dist/libarchive-LICENSE.txt"
           Copy-Item target/release/Kompacter.exe $dist
 
       - name: Build installer
@@ -156,7 +157,7 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libfontconfig-dev desktop-file-utils dpkg-dev appstream xz-utils file patchelf
+            cmake libfontconfig-dev desktop-file-utils dpkg-dev appstream xz-utils file patchelf
 
       - name: Build Kompacter
         run: cargo build --locked --release -p kompacter

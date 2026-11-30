@@ -44,6 +44,7 @@ python3 "$here/extract_icon.py" "$repo/apps/kompacter/icon.ico" \
 chmod 644 "$deb/usr/share/icons/hicolor/256x256/apps/$app_id.png"
 install -Dm644 "$here/$app_id.metainfo.xml" "$deb/usr/share/metainfo/$app_id.metainfo.xml"
 install -Dm644 LICENSE "$deb/usr/share/doc/kompacter/copyright"
+install -Dm644 vendor/libarchive/LICENSE.txt "$deb/usr/share/doc/kompacter/libarchive-LICENSE"
 
 # Ship the same current FFmpeg build as the AppImage and the other platforms, next to
 # Kompacter (where the app looks first), instead of relying on the distribution's
@@ -84,7 +85,7 @@ Version: $version
 Section: utils
 Priority: optional
 Architecture: amd64
-Maintainer: Kompacter contributors <https://github.com/KXZer0/Kompacter/issues>
+Maintainer: LS <https://github.com/KXZer0/Kompacter/issues>
 Installed-Size: $installed_size
 Depends: $depends, ${ffmpeg_dep}libegl1, libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, xdg-utils
 Recommends: xdg-desktop-portal, xdg-desktop-portal-gtk | xdg-desktop-portal-kde | xdg-desktop-portal-gnome, zenity
@@ -96,6 +97,7 @@ dpkg-deb --root-owner-group --build "$deb" "$out/kompacter_${version}_amd64.deb"
 
 install -Dm755 "$binary" "$bundle/Kompacter"
 install -Dm644 LICENSE "$bundle/LICENSE"
+install -Dm644 vendor/libarchive/LICENSE.txt "$bundle/libarchive-LICENSE"
 install -Dm644 "$here/PORTABLE.md" "$bundle/README.md"
 install -Dm755 "$here/install-launcher.sh" "$bundle/install-launcher.sh"
 install -Dm644 "$here/$app_id.desktop" "$bundle/$app_id.desktop"

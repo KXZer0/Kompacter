@@ -14,6 +14,9 @@ tempfile.workspace = true
 zip.workspace = true
 # Reading PNGs' zlib-compressed ICC profiles (already built for zip and lopdf).
 flate2 = "1"
+# Lossless PNG optimization for packages that reference textures by filename.
+png = "0.18"
+crc32fast = "1"
 # Shrinking pictures inside PDFs (no extras).
 lopdf = { version = "0.47", default-features = false }
 # 7z archives (LZMA2), for the "7z" archive format. Compression only.
@@ -33,6 +36,12 @@ zenjpeg = { version = "0.8.4", default-features = false, features = ["trellis"] 
 zenwebp = { version = "0.4.6", default-features = false, features = ["std", "fast-yuv"] }
 # The encoders' cancellation trait, so a cancelled job stops mid-encode.
 enough = { version = "0.4", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+cmake = "0.1"
 
 [dev-dependencies]
 lopdf = { version = "0.47", default-features = false }

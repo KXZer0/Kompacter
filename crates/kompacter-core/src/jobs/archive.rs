@@ -1,17 +1,14 @@
-//! Zip and 7z files. What's inside is usually already-compressed media, so packing it
+//! ZIP, 7z and RAR files. What's inside is usually already-compressed media, so packing it
 //! again saves almost nothing. Instead the archive is opened, every video, picture,
 //! document and model inside is shrunk like in a folder, and it's packed again with the
-//! same layout (hidden files kept) in the same format.
-//!
-//! RAR can only be opened with the proprietary unrar code, so RAR files are packed as-is.
-//! Password-protected archives can't be opened either; they're packed as-is too.
+//! same layout (hidden files kept). RAR files are repacked in the chosen output format.
 
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use super::{folder, name_of, Ctx};
+use super::{folder, name_of, rar, Ctx};
 use crate::error::{Error, Result};
 use crate::ffmpeg::{scaled, Progress};
 use crate::ArchiveFormat;
@@ -19,12 +16,23 @@ use crate::ArchiveFormat;
 /// Never unpack more than this (a small zip can claim to hold terabytes).
 const MAX_UNPACKED: u64 = 32 * 1024 * 1024 * 1024;
 
+/// Archives inside archives are opened this many levels deep, not further: a zip can
+/// hold itself, endlessly.
+const MAX_DEPTH: u8 = 3;
+
+pub(crate) enum InputKind {
+    Zip,
+    SevenZ,
+    Rar,
+}
+
 /// Archives we can open, by extension.
-pub(crate) fn kind(path: &Path) -> Option<ArchiveFormat> {
+pub(crate) fn kind(path: &Path) -> Option<InputKind> {
     let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
     match ext.as_str() {
-        "zip" => Some(ArchiveFormat::Zip),
-        "7z" => Some(ArchiveFormat::SevenZ),
+        "zip" => Some(InputKind::Zip),
+        "7z" => Some(InputKind::SevenZ),
+        "rar" => Some(InputKind::Rar),
         _ => None,
     }
 }
@@ -36,28 +44,43 @@ pub(crate) fn fit(
     out_base: &Path,
     progress: Progress,
 ) -> Result<PathBuf> {
-    let format = kind(path).ok_or_else(|| Error::Unsupported("not a zip or 7z".into()))?;
+    let kind = kind(path).ok_or_else(|| Error::Unsupported("unrecognized archive type".into()))?;
+    if ctx.depth >= MAX_DEPTH {
+        return Err(Error::Unsupported("archive nested too deep".into()));
+    }
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().join("open");
     std::fs::create_dir(&dir)?;
-    match format {
-        ArchiveFormat::Zip => unzip(ctx, path, &dir)?,
-        ArchiveFormat::SevenZ => un7z(ctx, path, &dir)?,
-    }
+    let (format, dirs) = match kind {
+        InputKind::Zip => {
+            unzip(ctx, path, &dir)?;
+            (ArchiveFormat::Zip, Vec::new())
+        }
+        InputKind::SevenZ => {
+            un7z(ctx, path, &dir)?;
+            (ArchiveFormat::SevenZ, Vec::new())
+        }
+        InputKind::Rar => (
+            ctx.archive,
+            rar::unpack(path, &dir, MAX_UNPACKED, ctx.cancel)?,
+        ),
+    };
     progress(0.05);
     let inner = Ctx {
         archive: format,
+        depth: ctx.depth + 1,
         ..*ctx
     };
     let mut p = scaled(&mut *progress, 0.05, 1.0);
-    folder::fit_dir(&inner, &dir, None, true, target, out_base, &mut p).map_err(|e| match e {
-        Error::DoesNotFit { target, best, .. } => Error::DoesNotFit {
+    let candidate = folder::fit_dir(&inner, &dir, &dirs, None, target, out_base, &mut p)?;
+    if candidate.size >= std::fs::metadata(path)?.len() {
+        return Err(Error::DoesNotFit {
             what: name_of(path),
             target,
-            best,
-        },
-        e => e,
-    })
+            best: candidate.size,
+        });
+    }
+    candidate.publish(ctx.cancel)
 }
 
 /// Where an entry goes, or `None` for names that would escape the folder.

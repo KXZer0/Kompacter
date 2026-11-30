@@ -2,6 +2,7 @@
 //! shrunk first, with the size budget shared out by original size, then everything is zipped.
 //! If it still can't fit in one zip, `fit_parts` packs it into several zips that each fit.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -37,27 +38,27 @@ pub(crate) fn fit(
     fit_dir(
         ctx,
         dir,
+        &[],
         Some(&name_of(dir)),
-        false,
         target,
         out_base,
         progress,
-    )
+    )?
+    .publish(ctx.cancel)
 }
 
 /// `fit` for any folder: `root` is the folder name inside the archive (`None`: files at
-/// the top, as they were in an archive that was opened); `hidden` keeps dot files.
+/// the top, as they were in an archive that was opened, including hidden files).
 pub(crate) fn fit_dir(
     ctx: &Ctx,
     dir: &Path,
+    dirs: &[RelAbs],
     root: Option<&str>,
-    hidden: bool,
     target: u64,
     out_base: &Path,
     progress: Progress,
-) -> Result<PathBuf> {
-    let what = root.map_or_else(|| name_of(out_base), str::to_string);
-    let (files, infos) = list(ctx, dir, hidden)?;
+) -> Result<PackCandidate> {
+    let (files, infos) = list(ctx, dir, root.is_none())?;
 
     let usable = (target as f64 * ZIP_SLACK) as u64;
     // What the files that aren't shrunk (documents, text, code...) will take in the zip:
@@ -69,7 +70,7 @@ pub(crate) fn fit_dir(
         .filter(|i| !shrinkable(i))
         .map(|i| zipped_estimate(&i.path, ctx.cancel).unwrap_or(i.size_bytes))
         .sum::<u64>()
-        + PER_ENTRY_OVERHEAD * infos.len() as u64;
+        + PER_ENTRY_OVERHEAD * (infos.len() + dirs.len()) as u64;
     if ctx.cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
@@ -78,18 +79,75 @@ pub(crate) fn fit_dir(
         .filter(|i| shrinkable(i))
         .map(|i| i.size_bytes)
         .sum();
-    // Even by the estimate the other files take all the room: shrinking media can't make
-    // it fit, so go straight to packing, which compresses harder than the estimate and
-    // has the last word (Zopfli, then 7z).
-    let needs_shrink = fixed + media_total > usable && fixed < usable;
-    let budget = usable.saturating_sub(fixed);
+    // A 3D scene, game or web project finds its textures and other files by name.
+    let keep_names = files.iter().any(|(rel, _)| refers_to_files(rel));
+    // Even by the estimate the other files (a RAR, a .blend...) take all the room, so it
+    // can't fit however much the media shrinks. Packing comes first, as it compresses
+    // harder than the estimate and has the last word (Zopfli, then 7z); if that's still
+    // too big, the media is shrunk to about half at good quality anyway, so what comes
+    // back is as small as it reasonably gets (the caller sees it doesn't fit).
+    let can_fit = fixed < usable;
+    let needs_shrink = fixed + media_total > usable && can_fit;
+    let best_effort = !can_fit && media_total > 0;
+    let first = if best_effort { 0.1 } else { 1.0 };
+    let mut best = shrink_and_pack(
+        ctx,
+        (&files, &infos),
+        dirs,
+        root,
+        needs_shrink.then(|| usable.saturating_sub(fixed)),
+        keep_names,
+        target,
+        out_base,
+        &mut scaled(&mut *progress, 0.0, first),
+    )?;
+    if best.size > target && best_effort {
+        let candidate = shrink_and_pack(
+            ctx,
+            (&files, &infos),
+            dirs,
+            root,
+            Some(media_total / 2),
+            keep_names,
+            target,
+            out_base,
+            &mut scaled(&mut *progress, first, 1.0),
+        )?;
+        if candidate.size < best.size {
+            best = candidate;
+        }
+    }
+    progress(1.0);
+    Ok(best)
+}
 
+/// Shrinks the media among `files` to share `budget` out by original size (`None`: keeps
+/// them as they are), then packs everything. Returns the archive and its size, which may
+/// be over `target`.
+#[allow(clippy::too_many_arguments)]
+fn shrink_and_pack(
+    ctx: &Ctx,
+    (files, infos): (&[RelAbs], &[MediaInfo]),
+    dirs: &[RelAbs],
+    root: Option<&str>,
+    budget: Option<u64>,
+    keep_names: bool,
+    target: u64,
+    out_base: &Path,
+    progress: Progress,
+) -> Result<PackCandidate> {
+    let media_total: u64 = infos
+        .iter()
+        .filter(|i| shrinkable(i))
+        .map(|i| i.size_bytes)
+        .sum();
     let staging = tempfile::tempdir()?;
+    let mut names = entry_names(files.iter().chain(dirs));
     // Pictures and documents first, videos last: whatever a file doesn't use of its share
     // goes to the files still to come, so the videos (which gain the most) get the rest.
     let mut order: Vec<usize> = (0..files.len()).collect();
     order.sort_by_key(|&i| (shrink_order(infos[i].kind), infos[i].size_bytes));
-    let (mut left_budget, mut left_total) = (budget, media_total);
+    let (mut left_budget, mut left_total) = (budget.unwrap_or(0), media_total);
     let mut made: Vec<Option<Entry>> = vec![None; files.len()];
     let n = infos.len().max(1) as f32;
     for (step, &i) in order.iter().enumerate() {
@@ -102,15 +160,22 @@ pub(crate) fn fit_dir(
         };
         let mut chosen = abs.clone();
         let mut zip_name = rel.clone();
-        if needs_shrink && shrinkable(info) && info.size_bytes > share {
+        if budget.is_some() && shrinkable(info) && info.size_bytes > share {
             let out_base = staging.path().join(format!("{i}"));
             let mut p = scaled(&mut *progress, slice(step as f32), slice(step as f32 + 1.0));
             // If one file can't be shrunk, keep the original; the final size check decides.
-            if let Ok(out) = fit_media(ctx, info, None, share, &out_base, &mut p) {
-                if let Some(ext) = out.extension() {
-                    zip_name = rel.with_extension(ext);
+            // Only a smaller copy is any use (a nested archive can come back over its share).
+            let smaller =
+                |o: &PathBuf| std::fs::metadata(o).is_ok_and(|m| m.len() < info.size_bytes);
+            if let Some(out) = shrink_entry(ctx, info, keep_names, share, &out_base, &mut p)
+                .ok()
+                .flatten()
+                .filter(smaller)
+            {
+                if let Some(name) = replacement_name(rel, &out, keep_names, &mut names) {
+                    zip_name = name;
+                    chosen = out;
                 }
-                chosen = out;
             }
         }
         if ctx.cancel.load(Ordering::Relaxed) {
@@ -122,25 +187,120 @@ pub(crate) fn fit_dir(
             left_total = left_total.saturating_sub(info.size_bytes);
         }
         progress(slice(step as f32 + 1.0));
-        let name = root
-            .map_or_else(|| zip_name.clone(), |r| Path::new(r).join(&zip_name))
-            .to_string_lossy()
-            .replace('\\', "/");
+        let name = archive_name(root, &zip_name);
         made[i] = Some((name, chosen, is_media(info.kind)));
     }
     // The archive keeps the folder's own order.
-    let entries: Vec<Entry> = made.into_iter().flatten().collect();
-
-    let (out, size) = pack(ctx, out_base, &entries, target)?;
+    let mut entries: Vec<Entry> = dirs
+        .iter()
+        .map(|(rel, abs)| (archive_name(root, rel), abs.clone(), true))
+        .collect();
+    entries.extend(made.into_iter().flatten());
+    let packed = pack(ctx, out_base, &entries, target)?;
     progress(1.0);
-    if size > target {
-        return Err(Error::DoesNotFit {
-            what: what.clone(),
-            target,
-            best: size,
-        });
+    Ok(packed)
+}
+
+fn archive_name(root: Option<&str>, rel: &Path) -> String {
+    let name = root.map_or_else(|| rel.to_path_buf(), |r| Path::new(r).join(rel));
+    name.to_string_lossy().replace('\\', "/")
+}
+
+fn entry_names<'a>(entries: impl Iterator<Item = &'a RelAbs>) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for (path, _) in entries {
+        // An implicit directory also occupies a name in the archive.
+        for name in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
+            names.insert(archive_name(None, name).to_lowercase());
+        }
     }
-    Ok(out)
+    names
+}
+
+fn replacement_name(
+    original: &Path,
+    replacement: &Path,
+    keep_names: bool,
+    names: &mut HashSet<String>,
+) -> Option<PathBuf> {
+    if keep_names || same_format(original, replacement) {
+        return Some(original.to_path_buf());
+    }
+    let name = original.with_extension(replacement.extension()?);
+    names
+        .insert(archive_name(None, &name).to_lowercase())
+        .then_some(name)
+}
+
+fn shrink_entry(
+    ctx: &Ctx,
+    info: &MediaInfo,
+    keep_names: bool,
+    target: u64,
+    out_base: &Path,
+    progress: Progress,
+) -> Result<Option<PathBuf>> {
+    if keep_names && super::png::has_extension(&info.path) {
+        return super::png::shrink(&info.path, &with_ext(out_base, "png"), ctx.cancel);
+    }
+    let out = fit_media(ctx, info, None, target, out_base, progress)?;
+    Ok((!keep_names || same_format(&info.path, &out)).then_some(out))
+}
+
+/// Files that point at other files by name: 3D scenes, game and web projects. In a folder
+/// or archive holding one, a shrunk file keeps its name and format, or the scene would
+/// lose its textures.
+fn refers_to_files(rel: &Path) -> bool {
+    let ext = rel
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    matches!(
+        ext.as_deref(),
+        Some(
+            "blend"
+                | "blend1"
+                | "fbx"
+                | "obj"
+                | "mtl"
+                | "dae"
+                | "gltf"
+                | "usd"
+                | "usda"
+                | "usdc"
+                | "max"
+                | "ma"
+                | "mb"
+                | "c4d"
+                | "3ds"
+                | "lwo"
+                | "x3d"
+                | "unity"
+                | "prefab"
+                | "mat"
+                | "uproject"
+                | "uasset"
+                | "umap"
+                | "tscn"
+                | "tres"
+                | "html"
+                | "htm"
+                | "css"
+        )
+    )
+}
+
+/// The same format, by extension (jpg and jpeg, tif and tiff alike).
+fn same_format(a: &Path, b: &Path) -> bool {
+    let format = |p: &Path| {
+        p.extension().map(
+            |e| match e.to_string_lossy().to_ascii_lowercase().as_str() {
+                "jpeg" => "jpg".to_string(),
+                "tif" => "tiff".to_string(),
+                other => other.to_string(),
+            },
+        )
+    };
+    format(a).is_some() && format(a) == format(b)
 }
 
 /// A folder too big for one zip, as several zips that each fit `target`. Media bigger than
@@ -156,6 +316,8 @@ pub(crate) fn fit_parts(
 ) -> Result<Vec<PathBuf>> {
     let root = name_of(dir);
     let (files, infos) = list(ctx, dir, false)?;
+    let keep_names = files.iter().any(|(rel, _)| refers_to_files(rel));
+    let mut names = entry_names(files.iter());
     let usable = (target as f64 * ZIP_SLACK) as u64;
 
     let staging = tempfile::tempdir()?;
@@ -167,39 +329,38 @@ pub(crate) fn fit_parts(
         let mut chosen = abs.clone();
         let mut zip_name = rel.clone();
         let mut size = info.size_bytes;
-        if size + PER_ENTRY_OVERHEAD > usable {
+        if size.saturating_add(PER_ENTRY_OVERHEAD) > usable {
+            let does_not_fit = |best| Error::DoesNotFit {
+                what: name_of(abs),
+                target,
+                best,
+            };
             if !shrinkable(info) {
-                // One document bigger than a whole part can't be split into usable pieces.
-                return Err(Error::DoesNotFit {
-                    what: name_of(abs),
-                    target,
-                    best: size,
-                });
+                return Err(does_not_fit(size));
             }
             let out_base = staging.path().join(format!("{i}"));
             let mut p = scaled(&mut *progress, slice(i as f32), slice(i as f32 + 1.0));
-            let out = fit_media(
-                ctx,
-                info,
-                None,
-                usable - PER_ENTRY_OVERHEAD,
-                &out_base,
-                &mut p,
-            )?;
-            if let Some(ext) = out.extension() {
-                zip_name = rel.with_extension(ext);
+            let part_budget = usable.saturating_sub(PER_ENTRY_OVERHEAD);
+            if let Some(out) = shrink_entry(ctx, info, keep_names, part_budget, &out_base, &mut p)?
+            {
+                let resized = std::fs::metadata(&out)?.len();
+                if resized < size {
+                    if let Some(name) = replacement_name(rel, &out, keep_names, &mut names) {
+                        zip_name = name;
+                        size = resized;
+                        chosen = out;
+                    }
+                }
             }
-            size = std::fs::metadata(&out)?.len();
-            chosen = out;
+            if size > target {
+                return Err(does_not_fit(size));
+            }
         }
         if ctx.cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
         progress(slice(i as f32 + 1.0));
-        let name = Path::new(&root)
-            .join(&zip_name)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let name = archive_name(Some(&root), &zip_name);
         entries.push((name, chosen, is_media(info.kind), size + PER_ENTRY_OVERHEAD));
     }
 
@@ -214,6 +375,9 @@ pub(crate) fn fit_parts(
             }
             None => bins.push((size, vec![(name, file, stored)])),
         }
+    }
+    if bins.is_empty() {
+        bins.push((0, Vec::new()));
     }
     let parts = bins.len() as u32;
     if parts > super::split::MAX_PARTS {
@@ -231,9 +395,9 @@ pub(crate) fn fit_parts(
         } else {
             with_ext(&super::split::part_base(out_base, i as u32 + 1, parts), ext)
         };
-        let mut size = write_archive(ctx, ctx.archive, &path, items, target, false)?;
+        let (mut size, mut staged) = write_staged(ctx, ctx.archive, &path, items, false)?;
         if size > target && ctx.archive == ArchiveFormat::Zip && items.iter().any(|e| !e.2) {
-            size = write_archive(ctx, ctx.archive, &path, items, target, true)?;
+            (size, staged) = write_staged(ctx, ctx.archive, &path, items, true)?;
         }
         if size > target {
             return Err(Error::DoesNotFit {
@@ -243,66 +407,95 @@ pub(crate) fn fit_parts(
             });
         }
         progress(0.9 + 0.1 * (i + 1) as f32 / parts as f32);
-        out.push(path);
+        out.push((staged.into_temp_path(), path));
     }
-    Ok(out)
+    super::split::publish_parts(out, ctx.cancel)
 }
 
 /// Non-media files (documents, programs, ...): pack them into an archive and hope it fits.
 pub(crate) fn zip_single(ctx: &Ctx, path: &Path, target: u64, out_base: &Path) -> Result<PathBuf> {
-    let (out, size) = pack(
+    let candidate = pack(
         ctx,
         out_base,
         &[(name_of(path), path.to_path_buf(), false)],
         target,
     )?;
-    if size > target {
+    if candidate.size > target {
         return Err(Error::DoesNotFit {
             what: name_of(path),
             target,
-            best: size,
+            best: candidate.size,
         });
     }
-    Ok(out)
+    candidate.publish(ctx.cancel)
+}
+
+pub(crate) struct PackCandidate {
+    path: PathBuf,
+    pub size: u64,
+    file: tempfile::NamedTempFile,
+}
+
+impl PackCandidate {
+    pub(crate) fn publish(self, cancel: &AtomicBool) -> Result<PathBuf> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        self.file.persist(&self.path).map_err(|e| e.error)?;
+        Ok(self.path)
+    }
 }
 
 /// Pack `entries` in the chosen format. If a zip doesn't fit and there's something to
 /// squeeze (documents, text: not already-compressed media), it's packed again with
 /// Zopfli (the same zip format, 3-17% smaller on text depending on it, but far
-/// slower, so only when needed); if that still doesn't fit, 7z, which is often 2-3x smaller on text. Returns
-/// the archive and its size (the smallest tried, if none fit).
-fn pack(ctx: &Ctx, out_base: &Path, entries: &[Entry], target: u64) -> Result<(PathBuf, u64)> {
+/// slower, so only when needed); if that still doesn't fit, tries 7z. Keep the smallest
+/// candidate so the caller can decide whether to publish it.
+fn pack(ctx: &Ctx, out_base: &Path, entries: &[Entry], target: u64) -> Result<PackCandidate> {
     let out = with_ext(out_base, ctx.archive.ext());
-    let mut size = write_archive(ctx, ctx.archive, &out, entries, target, false)?;
+    let (size, staged) = write_staged(ctx, ctx.archive, &out, entries, false)?;
+    let mut best = PackCandidate {
+        path: out.clone(),
+        size,
+        file: staged,
+    };
     if size > target && ctx.archive == ArchiveFormat::Zip && entries.iter().any(|e| !e.2) {
-        let squeezed = write_archive(ctx, ArchiveFormat::Zip, &out, entries, target, true)?;
-        if squeezed <= target {
-            return Ok((out, squeezed));
+        let (size, staged) = write_staged(ctx, ArchiveFormat::Zip, &out, entries, true)?;
+        if size < best.size {
+            best = PackCandidate {
+                path: out,
+                size,
+                file: staged,
+            };
         }
-        size = size.min(squeezed);
-        let alt = with_ext(out_base, ArchiveFormat::SevenZ.ext());
-        let alt_size = write_archive(ctx, ArchiveFormat::SevenZ, &alt, entries, target, false)?;
-        if alt_size <= target {
-            return Ok((alt, alt_size));
+        if best.size > target {
+            let alt = with_ext(out_base, ArchiveFormat::SevenZ.ext());
+            let (size, staged) = write_staged(ctx, ArchiveFormat::SevenZ, &alt, entries, false)?;
+            if size < best.size {
+                best = PackCandidate {
+                    path: alt,
+                    size,
+                    file: staged,
+                };
+            }
         }
-        return Ok((out, size.min(alt_size)));
     }
-    Ok((out, size))
+    Ok(best)
 }
 
-/// `zopfli`: for a zip, the slow Zopfli Deflate (see `pack`).
-fn write_archive(
+/// Writes a complete archive to a temporary file next to `out` (deleted unless the caller
+/// publishes it) and returns its size. `zopfli`: for a zip, the slow Zopfli Deflate (see
+/// `pack`).
+fn write_staged(
     ctx: &Ctx,
     format: ArchiveFormat,
     out: &Path,
     entries: &[Entry],
-    target: u64,
     zopfli: bool,
-) -> Result<u64> {
+) -> Result<(u64, tempfile::NamedTempFile)> {
     if ctx.cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
-    // Publish only complete archives that fit.
     let dir = out.parent().unwrap_or_else(|| Path::new("."));
     let mut staged = tempfile::NamedTempFile::new_in(dir)?;
     let result = match format {
@@ -314,10 +507,7 @@ fn write_archive(
     }
     result?;
     let size = staged.as_file().metadata()?.len();
-    if size <= target {
-        staged.persist(out).map_err(|e| e.error)?;
-    }
-    Ok(size)
+    Ok((size, staged))
 }
 
 struct ArchiveReader<'a> {
@@ -351,6 +541,12 @@ fn write_7z(out: &mut File, entries: &[Entry], cancel: &AtomicBool) -> Result<()
     let err = |e: sevenz_rust2::Error| io::Error::other(e.to_string());
     let mut w = ArchiveWriter::new(BufWriter::with_capacity(COPY_BUFFER, out)).map_err(err)?;
     for (name, file, stored) in entries {
+        let entry = ArchiveEntry::from_path(file, name.clone());
+        if entry.is_directory() {
+            w.push_archive_entry::<ArchiveReader<'_>>(entry, None)
+                .map_err(err)?;
+            continue;
+        }
         let method = if *stored {
             EncoderConfiguration::new(EncoderMethod::COPY)
         } else {
@@ -364,11 +560,8 @@ fn write_7z(out: &mut File, entries: &[Entry], cancel: &AtomicBool) -> Result<()
                 .with_options(EncoderOptions::Lzma2(lzma2))
         };
         w.set_content_methods(vec![method]);
-        w.push_archive_entry(
-            ArchiveEntry::from_path(file, name.clone()),
-            Some(ArchiveReader::open(file, cancel)?),
-        )
-        .map_err(err)?;
+        w.push_archive_entry(entry, Some(ArchiveReader::open(file, cancel)?))
+            .map_err(err)?;
     }
     w.finish()?.flush()?;
     Ok(())
@@ -423,6 +616,10 @@ fn write_zip(out: &mut File, entries: &[Entry], zopfli: bool, cancel: &AtomicBoo
     };
     let mut zip = zip::ZipWriter::new(BufWriter::with_capacity(COPY_BUFFER, out));
     for (i, (name, file, stored)) in entries.iter().enumerate() {
+        if file.is_dir() {
+            zip.add_directory(name.as_str(), SimpleFileOptions::default())?;
+            continue;
+        }
         match deflated.as_ref().and_then(|d| d.get(&i)) {
             Some(single) => {
                 let mut one = zip::ZipArchive::new(File::open(single)?)?;
@@ -521,14 +718,16 @@ fn is_media(k: MediaKind) -> bool {
     matches!(k, MediaKind::Video | MediaKind::Audio | MediaKind::Image)
 }
 
-/// Media, documents (PDF, Office) and glTF models can be shrunk; everything else is
-/// packed as-is.
+/// Media, documents (PDF, Office), glTF models and ZIP, 7z and RAR archives (opened, their
+/// contents shrunk) can be shrunk; everything else is packed as-is.
 fn shrinkable(i: &MediaInfo) -> bool {
     is_media(i.kind) || shrinkable_file(&i.path)
 }
 
 fn shrinkable_file(p: &Path) -> bool {
-    super::docs::kind(p).is_some() || super::model::kind(p).is_some()
+    super::docs::kind(p).is_some()
+        || super::model::kind(p).is_some()
+        || super::archive::kind(p).is_some()
 }
 
 /// Every file in the folder (relative and absolute path) with its probe.

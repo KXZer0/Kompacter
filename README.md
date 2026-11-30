@@ -63,7 +63,8 @@ Until the macOS builds are notarized, macOS blocks the first start: right-click 
 - Animated GIFs stay GIFs, and animated PNG and WebP become GIFs, so they autoplay in every chat app.
 - Folders: shrinks every video, picture, document and model inside, then zips (several zips that each fit, if one can't).
 - Documents (PDF, Word, PowerPoint, Excel, EPUB, CBZ) and 3D models (glTF/GLB) stay documents and models: only the pictures and textures inside are shrunk.
-- Zip and 7z files: opened, the media inside shrunk, packed again the same way.
+- ZIP, 7z and RAR files are opened up to three levels deep. RAR contents are repacked as ZIP or 7z. PNG textures in projects keep their names, pixel data and format.
+- Archives and other single files that still exceed the limit can be split into up to ten numbered volumes. Keep all volumes together and extract starting with `.001` in 7-Zip.
 - Logs, CSVs and other text: a 7z when a zip isn't small enough.
 - Short clips as **GIFs** that fit.
 - Results go to Kompacter's folder, next to the original, a folder you pick, or replace the original (which goes to the Recycle Bin or Trash).
@@ -129,7 +130,7 @@ cargo build --release
 cargo run -p kompacter
 ```
 
-Linux builds need the fontconfig headers (`sudo apt install libfontconfig-dev` on Debian/Ubuntu); at runtime the app needs ffmpeg plus the usual desktop libraries (OpenGL/EGL, libxkbcommon and libxkbcommon-x11, Wayland client). macOS needs the Xcode command-line tools and `brew install ffmpeg`.
+Building from source requires CMake 3.17+ for the bundled RAR reader. Linux also needs the fontconfig headers (`sudo apt install cmake libfontconfig-dev` on Debian/Ubuntu). At runtime the app needs ffmpeg plus the usual desktop libraries (OpenGL/EGL, libxkbcommon and libxkbcommon-x11, Wayland client). macOS needs the Xcode command-line tools and `brew install cmake ffmpeg`.
 
 ## License
 

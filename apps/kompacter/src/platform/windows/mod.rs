@@ -755,6 +755,9 @@ pub fn videos_dir() -> Option<PathBuf> {
 
 const SHOW_EVENT: &str = "Local\\KompacterShow";
 
+/// The "Kompacter is running" mutex this copy holds, until `release_instance`.
+static INSTANCE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
 /// True if this is the only Kompacter running. If another one is already running,
 /// asks it to open its window and returns false.
 pub fn first_instance() -> bool {
@@ -768,8 +771,19 @@ pub fn first_instance() -> bool {
             }
             return false;
         }
-        // The mutex stays open for the life of the process.
+        // Held until this copy quits (`release_instance`).
+        INSTANCE.store(m as isize, std::sync::atomic::Ordering::Relaxed);
         true
+    }
+}
+
+/// Lets the next Kompacter start: called as this one quits, before anything that could
+/// keep the process around. A copy that lingered while still holding the mutex would
+/// take every later launch's "open your window" request and show nothing.
+pub fn release_instance() {
+    let m = INSTANCE.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if m != 0 {
+        unsafe { CloseHandle(m as _) };
     }
 }
 
@@ -783,7 +797,8 @@ pub fn wait_first_instance() -> bool {
                 return false;
             }
             if GetLastError() != ERROR_ALREADY_EXISTS {
-                // Ours now; it stays open for the life of the process.
+                // Ours now, until this copy quits (`release_instance`).
+                INSTANCE.store(m as isize, std::sync::atomic::Ordering::Relaxed);
                 return true;
             }
             CloseHandle(m);

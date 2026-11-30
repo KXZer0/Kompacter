@@ -67,6 +67,7 @@ Section "Install"
   File /nonfatal "dist\*.dll"
   File "dist\FFMPEG-LICENSE.txt"
   File "dist\LICENSE.txt"
+  File "dist\libarchive-LICENSE.txt"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Kompacter.lnk" "$INSTDIR\Kompacter.exe"
 
@@ -102,6 +103,7 @@ Section "Uninstall"
   !insertmacro DeleteFFmpegLibs
   Delete "$INSTDIR\FFMPEG-LICENSE.txt"
   Delete "$INSTDIR\LICENSE.txt"
+  Delete "$INSTDIR\libarchive-LICENSE.txt"
   Delete "$INSTDIR\Uninstall.exe"
   ; Compressed copies (cleaned weekly anyway).
   RMDir /r "$INSTDIR\Kompacted"
