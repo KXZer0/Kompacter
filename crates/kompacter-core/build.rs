@@ -73,5 +73,7 @@ fn main() {
         println!("cargo:rustc-link-lib=iconv");
     } else if target_os == "windows" {
         println!("cargo:rustc-link-lib=advapi32");
+        // archive_random uses Windows BCrypt even with optional crypto disabled.
+        println!("cargo:rustc-link-lib=bcrypt");
     }
 }
