@@ -81,8 +81,8 @@ pub struct Options {
     pub speed: Speed,
     /// Use a hardware encoder when one works (falls back to CPU on any failure).
     pub gpu: bool,
-    /// When it can't fit (well) in one file: video/audio are cut into equal parts and
-    /// folders into several zips, each under the target (see `Estimate::parts`).
+    /// When one file can't fit well: video/audio are cut into playable parts, folders
+    /// are packed into separate archives, and other files become numbered volumes.
     pub split: bool,
     pub video_codec: VideoCodec,
     pub audio_format: AudioFormat,
@@ -149,8 +149,8 @@ pub struct Estimate {
     pub video: Option<VideoPlan>,
     /// Fit mode, audio: bitrate we'd use (`None` = too long to fit).
     pub audio_kbps: Option<u32>,
-    /// Video/audio too long to fit well in one file: how many parts would each fit at a
-    /// decent quality (at most `MAX_PARTS`). `None` when one file is fine.
+    /// Suggested number of parts for video/audio, or how many volumes a single image
+    /// or other file would need before compression (at most `MAX_PARTS`).
     pub parts: Option<u32>,
 }
 
@@ -455,7 +455,12 @@ impl Engine {
         let audio_kbps = (info.kind == MediaKind::Audio)
             .then(|| plan::plan_audio_kbps(target, seconds))
             .flatten();
-        let parts = split_count(info, seconds, target, opts.video_codec.efficiency());
+        let parts = match info.kind {
+            MediaKind::Image | MediaKind::Other => {
+                jobs::split::file_part_count(info.size_bytes, target)
+            }
+            _ => split_count(info, seconds, target, opts.video_codec.efficiency()),
+        };
         Ok(Estimate {
             kind: info.kind,
             original_bytes: info.size_bytes,
@@ -548,7 +553,9 @@ impl Engine {
                 MediaKind::Folder => Some(jobs::folder::fit_parts(
                     &ctx, path, target, &out_base, progress,
                 )),
-                _ => None,
+                MediaKind::Image | MediaKind::Other => {
+                    Some(jobs::split::file(&ctx, &info, target, &out_base, progress))
+                }
             };
             if let Some(parts) = parts {
                 let parts = parts?;
@@ -562,7 +569,7 @@ impl Engine {
                     original_bytes: info.size_bytes,
                     output_bytes: sizes.iter().sum(),
                     fits: sizes.iter().all(|&s| s <= target),
-                    untouched: false,
+                    untouched: parts.len() == 1 && parts[0] == path,
                     parts: if parts.len() > 1 { parts } else { Vec::new() },
                 });
             }
@@ -578,9 +585,11 @@ impl Engine {
             }
             (Mode::Fit, trim) => {
                 match jobs::fit_media(&ctx, &info, trim, target, &out_base, progress) {
-                    // An archive, document or other file that nothing could bring under the
-                    // limit comes back as it is, marked as not fitting, instead of failing.
-                    Err(Error::DoesNotFit { .. }) if info.kind == MediaKind::Other => {
+                    // A single still image, archive or document that couldn't reach the
+                    // limit comes back as it is, so it can be split or given a larger target.
+                    Err(Error::DoesNotFit { .. })
+                        if matches!(info.kind, MediaKind::Image | MediaKind::Other) =>
+                    {
                         return Ok(outcome(
                             &info,
                             path.to_path_buf(),

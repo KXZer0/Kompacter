@@ -29,9 +29,8 @@
   `Prefs` global it reads and calls), `frontend/stage.slint` (blob, press), `frontend/theme.slint`
   (colors, buttons, dropdown, switch), `frontend/demo.slint` (the small looping scenes that show
   the three automatic features, in the first-run steps and Settings' hover previews).
-- App logos (Discord, Slack, WhatsApp, Telegram, Signal) are the official marks from Simple
-  Icons, as SVG path data in `frontend/icons.slint`, drawn in each brand's colours by `AppLogo`
-  (`frontend/theme.slint`): Slack in its four colours, Telegram as its circle with a white plane.
+- `frontend/icons.slint` stores the chat app logos as SVG paths. `AppLogo` in
+  `frontend/theme.slint` applies their colours.
 - `src/app/mod.rs` coordinates startup, application state, and event routing.
   `src/app/flow.rs` handles file ingestion and compression, `src/app/trim.rs` handles the
   trimmer and live estimates, and `src/app/quick.rs` and `src/app/watch.rs` handle the quick bar

@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use kompacter_core::size::{human, parse_size, PRESETS};
-use kompacter_core::{ArchiveFormat, Engine, Mode, Options, Speed, Trim, VideoCodec};
+use kompacter_core::{ArchiveFormat, Engine, MediaKind, Mode, Options, Speed, Trim, VideoCodec};
 
 #[derive(Parser)]
 #[command(
@@ -39,7 +39,7 @@ enum Cmd {
         /// Output folder (default: next to the input).
         #[arg(short, long)]
         out: Option<PathBuf>,
-        /// Make parts that each fit when one file can't (video, audio, folders).
+        /// Make parts that each fit when one file can't. Single files use numbered volumes.
         #[arg(long)]
         split: bool,
         /// Make a GIF instead (videos up to 30 s; use --start/--end for a part).
@@ -191,9 +191,14 @@ fn main() -> Result<()> {
                 .compress(&input, &opts, &mut on_progress, &cancel)
                 .with_context(|| format!("compressing {}", input.display()))?;
             eprintln!();
-            if res.untouched {
+            if res.untouched && res.fits {
                 println!(
                     "Already fits ({}), nothing to do.",
+                    human(res.original_bytes)
+                );
+            } else if res.untouched {
+                println!(
+                    "Still over the limit ({}). Try --split or increase the limit.",
                     human(res.original_bytes)
                 );
             } else {
@@ -202,13 +207,22 @@ fn main() -> Result<()> {
                 } else {
                     "✗ still over the limit"
                 };
-                println!(
-                    "{} → {}  {}  {}",
+                let summary = format!(
+                    "{} → {}  {mark}",
                     human(res.original_bytes),
-                    human(res.output_bytes),
-                    mark,
-                    res.path.display()
+                    human(res.output_bytes)
                 );
+                if res.parts.is_empty() {
+                    println!("{summary}  {}", res.path.display());
+                } else {
+                    println!("{summary}  ({} parts)", res.parts.len());
+                    for part in &res.parts {
+                        println!("{}", part.display());
+                    }
+                    if matches!(res.kind, MediaKind::Image | MediaKind::Other) {
+                        println!("Keep all parts together and open the .001 file with 7-Zip.");
+                    }
+                }
             }
         }
     }

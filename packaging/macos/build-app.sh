@@ -53,6 +53,7 @@ install -m 644 "$here/io.github.KXZer0.Kompacter.login.plist" \
     "$contents/Library/LaunchAgents/io.github.KXZer0.Kompacter.login.plist"
 plutil -lint "$contents/Library/LaunchAgents/io.github.KXZer0.Kompacter.login.plist"
 cp LICENSE "$resources/Kompacter-LICENSE.txt"
+cp vendor/libarchive/LICENSE.txt "$resources/libarchive-LICENSE.txt"
 
 # macOS accepts an ICNS containing the existing 256 px app artwork.
 python3 "$here/make_icon.py" "$repo/apps/kompacter/icon.ico" "$resources/Kompacter.icns"

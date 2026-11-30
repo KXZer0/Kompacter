@@ -77,8 +77,7 @@ export component AppLogo inherits Rectangle {
     in property <length> size: 15px;
     width: size;
     height: size;
-    // The real marks in each brand's colours (Simple Icons paths, 24×24). Slack is drawn
-    // in its four colours, Telegram as its blue circle with a white plane.
+    // Slack uses four colours. Telegram uses a white plane in a blue circle.
     property <bool> plain: brand == "mail" || brand == "custom";
     property <bool> multi: (brand == "slack" || brand == "telegram") && !on-accent;
     if root.plain: Icon {

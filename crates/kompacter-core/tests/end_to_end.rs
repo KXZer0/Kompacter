@@ -1154,6 +1154,46 @@ fn an_archive_that_cannot_shrink_comes_back_as_it_is() {
 }
 
 #[test]
+fn nested_zip_is_repacked_in_place() {
+    use std::io::{Cursor, Read, Write};
+
+    if !have_ffmpeg() {
+        return eprintln!("ffmpeg missing, skipping");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let data = b"nested project contents\n".repeat(5000);
+    let mut inner = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    inner.start_file("notes.txt", stored).unwrap();
+    inner.write_all(&data).unwrap();
+    let inner = inner.finish().unwrap().into_inner();
+    let src = dir.path().join("project.zip");
+    let mut outer = zip::ZipWriter::new(std::fs::File::create(&src).unwrap());
+    outer.start_file("assets/nested.zip", stored).unwrap();
+    outer.write_all(&inner).unwrap();
+    outer.finish().unwrap();
+
+    let result = run(&Engine::default(), &src, &Options::new(8192));
+    let mut outer = zip::ZipArchive::new(std::fs::File::open(result.path).unwrap()).unwrap();
+    let mut packed = Vec::new();
+    outer
+        .by_name("assets/nested.zip")
+        .unwrap()
+        .read_to_end(&mut packed)
+        .unwrap();
+    assert!(packed.len() < inner.len());
+    let mut inner = zip::ZipArchive::new(Cursor::new(packed)).unwrap();
+    let mut unpacked = Vec::new();
+    inner
+        .by_name("notes.txt")
+        .unwrap()
+        .read_to_end(&mut unpacked)
+        .unwrap();
+    assert_eq!(unpacked, data);
+}
+
+#[test]
 fn textures_in_a_3d_package_keep_their_names() {
     use std::io::Write;
     if !have_ffmpeg() {
