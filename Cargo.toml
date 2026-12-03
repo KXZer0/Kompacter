@@ -51,6 +51,8 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.magetypes]
 opt-level = 3
+[profile.dev.package.magemath]
+opt-level = 3
 [profile.dev.package.linear-srgb]
 opt-level = 3
 [profile.dev.package.safe_unaligned_simd]

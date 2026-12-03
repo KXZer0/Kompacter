@@ -9,6 +9,19 @@ updates:
     groups:
       rust:
         patterns: ["*"]
+    # The app uses the same copy as Slint (and winit, accesskit, ksni) for these, so they
+    # move to a new major version only together with Slint, by hand. Ahead of Slint they
+    # add a second copy to the build, and their APIs change (zbus 6 has no zbus::blocking,
+    # which the Linux code uses). Patch releases still come through.
+    ignore:
+      - dependency-name: zbus
+        update-types: ["version-update:semver-major"]
+      - dependency-name: x11rb
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: skia-safe
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: windows-sys
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
