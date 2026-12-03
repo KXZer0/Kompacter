@@ -1,8 +1,34 @@
 <p align="center"><img src="docs/media/banner.gif" alt="Kompacter: the press squeezes the blob" width="100%"></p>
 
-# Kompacter
+<h1 align="center">Kompacter</h1>
 
-Compress any file, any time. With better quality and more for those apps. All local.
+<p align="center"><b>Compress any file, any time. With better quality and more for those apps. All local.</b></p>
+
+<p align="center">
+  <a href="https://github.com/KXZer0/Kompacter/releases"><img alt="Latest version" src="https://img.shields.io/github/v/release/KXZer0/Kompacter?include_prereleases&sort=date&label=version&color=blue"></a>
+  <a href="https://github.com/KXZer0/Kompacter/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/KXZer0/Kompacter/total?label=downloads&color=brightgreen"></a>
+  <a href="https://github.com/KXZer0/Kompacter/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/KXZer0/Kompacter?label=stars&logo=github&color=yellow"></a>
+  <a href="https://github.com/KXZer0/Kompacter/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/KXZer0/Kompacter/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/github/license/KXZer0/Kompacter?color=orange"></a>
+  <img alt="Windows, Linux and macOS" src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey">
+</p>
+
+<p align="center">
+  <a href="https://github.com/KXZer0/Kompacter/releases/latest/download/Kompacter-windows-setup.exe"><img alt="Download for Windows 11" src="https://img.shields.io/badge/Download_for_Windows_11-0078D4?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTAgMGgxMS40djExLjRIMHptMTIuNiAwSDI0djExLjRIMTIuNnpNMCAxMi42aDExLjRWMjRIMHptMTIuNiAwSDI0VjI0SDEyLjZ6Ii8%2BPC9zdmc%2B"></a>
+  <a href="https://github.com/KXZer0/Kompacter/releases/latest/download/Kompacter-installer-macos-arm64.dmg"><img alt="Download for macOS" src="https://img.shields.io/badge/Download_for_macOS-000000?style=for-the-badge&logo=apple&logoColor=white"></a>
+  <a href="https://github.com/KXZer0/Kompacter/releases/latest/download/Kompacter-linux-x86_64.AppImage"><img alt="Download for Linux" src="https://img.shields.io/badge/Download_for_Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black"></a>
+  <br>
+  <a href="https://github.com/KXZer0/Kompacter/releases"><img alt="All downloads and older versions" src="https://img.shields.io/badge/All_downloads-24292F?style=for-the-badge&logo=github&logoColor=white"></a>
+</p>
+
+<p align="center">
+  <a href="#download">Download</a> ·
+  <a href="#see-it">See it</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#try-the-engine">Command line</a> ·
+  <a href="#run-the-app-from-source">Build from source</a> ·
+  <a href="https://github.com/KXZer0/Kompacter/issues">Report a problem</a>
+</p>
 
 Copy a file that's too big for Discord (or email, or any app with an upload limit), and Kompacter shrinks it to fit, puts it back on your clipboard, and you paste. Videos, audio, images, documents, 3D models, whole folders. Nothing is uploaded anywhere: every byte stays on your computer. Runs on Windows, Linux and macOS.
 
