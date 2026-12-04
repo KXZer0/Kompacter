@@ -73,6 +73,10 @@ pub struct Settings {
     pub prereleases: bool,
     /// The last version whose "What's new" was shown (or that was installed fresh).
     pub seen_version: String,
+    /// Windows: where the tray icon was last seen, so the flyout opens beside it from
+    /// the first open after a start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tray_spot: Option<crate::platform::TraySpot>,
 }
 
 /// The shortcut choices, in the order Settings shows them.
@@ -127,6 +131,7 @@ impl Default for Settings {
             watch_copies: false,
             watch_folders: false,
             clip_folders: Vec::new(),
+            tray_spot: None,
         }
     }
 }
@@ -206,6 +211,22 @@ pub fn save(s: &Settings) -> io::Result<()> {
 mod tests {
     use super::*;
     use kompacter_core::Speed;
+
+    #[test]
+    fn the_tray_spot_is_kept_and_left_out_until_known() {
+        let mut settings = Settings::default();
+        assert!(!serde_json::to_string(&settings)
+            .unwrap()
+            .contains("traySpot"));
+        settings.tray_spot = Some(crate::platform::TraySpot {
+            at: (1000, 4, 1024, 28),
+            exact: true,
+            monitor: (0, 0, 1920, 1080),
+        });
+        let saved = serde_json::to_vec(&settings).unwrap();
+        let (reloaded, _) = parse(&saved).unwrap();
+        assert_eq!(reloaded.tray_spot, settings.tray_spot);
+    }
 
     #[test]
     fn preference_changes_defaults_and_round_trips() {

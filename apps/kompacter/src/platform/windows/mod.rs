@@ -4,7 +4,7 @@ pub mod clipboard_watch;
 pub(super) mod preview_audio;
 mod tray;
 
-pub use tray::{note_tray_click, tray_anchor};
+pub use tray::{note_tray_click, remember_tray, tray_anchor, tray_spot};
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};

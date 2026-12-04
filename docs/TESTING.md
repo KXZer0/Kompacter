@@ -26,6 +26,8 @@ on Windows 10; on Windows 11 a tool such as ExplorerPatcher or a replacement she
 - [ ] A replacement shell with its own menu bar (WaC OS, for one): it opens under the bar.
       Centred on the icon means the shell says where the icon is; in the bar's corner on
       the click's side means it doesn't, and Kompacter used the click.
+- [ ] Quit and start Kompacter again: its first flyout opens where it did last time
+      (under a replacement shell's bar too), not at the bottom right.
 - [ ] With the icon in the ^ overflow: the flyout opens above the taskbar, not up by the
       overflow.
 - [ ] Ctrl+Alt+K with the mouse on another monitor opens it on that monitor, at the

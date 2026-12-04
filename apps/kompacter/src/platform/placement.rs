@@ -2,6 +2,8 @@
 //! panel or menu bar on any edge of the screen), worked out from where the icon or the
 //! click on it is. No system calls here, so every system's placement is tested anywhere.
 
+use serde::{Deserialize, Serialize};
+
 use super::{Anchor, At};
 
 /// A screen rectangle in physical pixels: left, top, right, bottom (right and bottom
@@ -27,6 +29,43 @@ pub enum Along {
     Start,
     /// In the corner at the right or bottom end of the bar.
     End,
+}
+
+/// Where the tray icon was last seen, kept across restarts so the first open after a
+/// start goes beside it too, before the shell has said or the icon has been clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraySpot {
+    /// The icon's bounds, or the point clicked on it as a one-pixel rectangle.
+    pub at: Rect,
+    /// `at` is the icon's bounds from the shell, not a click.
+    pub exact: bool,
+    /// The monitor it was on: once the screens change, the spot is ignored.
+    pub monitor: Rect,
+}
+
+impl TraySpot {
+    /// Far enough from `old` to save again: new bounds, another monitor, or a click more
+    /// than a tray icon away (clicks on the same icon land a few pixels apart).
+    pub fn moved_from(&self, old: &TraySpot) -> bool {
+        if self.exact != old.exact || self.monitor != old.monitor {
+            return true;
+        }
+        if self.exact {
+            return self.at != old.at;
+        }
+        let (a, b) = (centre(self.at), centre(old.at));
+        (a.0 - b.0).abs() > 32 || (a.1 - b.1).abs() > 32
+    }
+
+    /// The panel beside this spot, on its monitor as it is now.
+    pub fn anchor(&self, extra: &[Rect], work: Rect, scale: f64) -> Option<Anchor> {
+        if self.exact {
+            at_icon(self.at, extra, self.monitor, work, scale)
+        } else {
+            near_point(centre(self.at), extra, self.monitor, work, scale)
+        }
+    }
 }
 
 pub fn centre(r: Rect) -> (i32, i32) {
@@ -81,6 +120,22 @@ pub fn half(edge: Edge, (x, y): (i32, i32), monitor: Rect) -> Along {
         Along::End
     } else {
         Along::Start
+    }
+}
+
+/// The edge a bar runs along: at least half the monitor long, at most a quarter thick.
+pub fn bar_edge(bar: Rect, monitor: Rect) -> Option<Edge> {
+    let (w, h) = (bar.2 - bar.0, bar.3 - bar.1);
+    let (mw, mh) = (monitor.2 - monitor.0, monitor.3 - monitor.1);
+    let (cx, cy) = centre(bar);
+    let (mx, my) = centre(monitor);
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    if w >= h {
+        (w * 2 >= mw && h * 4 <= mh).then_some(if cy < my { Edge::Top } else { Edge::Bottom })
+    } else {
+        (h * 2 >= mh && w * 4 <= mw).then_some(if cx < mx { Edge::Left } else { Edge::Right })
     }
 }
 
@@ -311,6 +366,57 @@ mod tests {
         assert_eq!(widest_edge(SCREEN, (0, 24, 1920, 1032)), Edge::Bottom);
         assert_eq!(widest_edge(SCREEN, (64, 0, 1920, 1080)), Edge::Left);
         assert_eq!(widest_edge(SCREEN, SCREEN), Edge::Bottom);
+    }
+
+    #[test]
+    fn a_remembered_spot_opens_where_it_did_last_time() {
+        let icon = TraySpot {
+            at: (1000, 4, 1024, 28),
+            exact: true,
+            monitor: SCREEN,
+        };
+        assert_eq!(icon.anchor(&[], SCREEN, 1.0).unwrap().at, At::Below(1012));
+        let click = TraySpot {
+            at: (1500, 14, 1501, 15),
+            exact: false,
+            monitor: SCREEN,
+        };
+        assert_eq!(click.anchor(&[], SCREEN, 1.0).unwrap().at, At::Below(1920));
+    }
+
+    #[test]
+    fn only_a_real_move_is_saved_again() {
+        let click = |x, y| TraySpot {
+            at: (x, y, x + 1, y + 1),
+            exact: false,
+            monitor: SCREEN,
+        };
+        assert!(!click(1500, 14).moved_from(&click(1510, 18)));
+        assert!(click(1500, 14).moved_from(&click(1400, 14)));
+        let icon = TraySpot {
+            at: (1000, 4, 1024, 28),
+            exact: true,
+            monitor: SCREEN,
+        };
+        assert!(icon.moved_from(&click(1012, 16)));
+        assert!(!icon.moved_from(&icon));
+        let elsewhere = TraySpot {
+            monitor: (1920, 0, 3840, 1080),
+            ..icon
+        };
+        assert!(elsewhere.moved_from(&icon));
+    }
+
+    #[test]
+    fn a_window_is_a_bar_only_when_it_runs_along_an_edge() {
+        assert_eq!(bar_edge((0, 0, 1920, 32), SCREEN), Some(Edge::Top));
+        assert_eq!(bar_edge((0, 1032, 1920, 1080), SCREEN), Some(Edge::Bottom));
+        assert_eq!(bar_edge((0, 0, 48, 1080), SCREEN), Some(Edge::Left));
+        assert_eq!(bar_edge((1872, 0, 1920, 1080), SCREEN), Some(Edge::Right));
+        // A floating dock in the middle of the bottom, a hidden 0×0 window, a big window.
+        assert_eq!(bar_edge((600, 1000, 1320, 1070), SCREEN), None);
+        assert_eq!(bar_edge((0, 0, 0, 0), SCREEN), None);
+        assert_eq!(bar_edge((0, 0, 1920, 600), SCREEN), None);
     }
 
     #[test]

@@ -898,6 +898,7 @@ pub(crate) fn start() -> Result<(), slint::PlatformError> {
     }
 
     let prefs = settings::load();
+    sys::remember_tray(prefs.tray_spot);
     // Windows draws on the CPU (Skia raster: least memory, redraws only what changed)
     // unless GPU drawing is on (Skia on Direct3D 12: less CPU while animating, more
     // memory). Slint presents D3D12 through DirectComposition, so the see-through card

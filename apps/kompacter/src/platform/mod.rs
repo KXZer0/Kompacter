@@ -10,6 +10,7 @@ mod capabilities;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod placement;
 pub use capabilities::{watch_copies_support, CAPABILITIES, TRASH_NAME};
+pub use placement::TraySpot;
 
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -85,6 +86,24 @@ pub fn anchor() -> Option<Anchor> {
     #[cfg(windows)]
     return windows::tray_anchor();
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    return None;
+}
+
+/// Where the tray icon was seen in an earlier run (from the settings): the first open
+/// after a start goes there until the shell or a click says otherwise. Windows only.
+pub fn remember_tray(spot: Option<TraySpot>) {
+    #[cfg(windows)]
+    windows::remember_tray(spot);
+    #[cfg(not(windows))]
+    let _ = spot;
+}
+
+/// Where the tray icon was seen in this run, to keep for the next (`None` until known,
+/// and where the panel doesn't open by the tray icon).
+pub fn tray_spot() -> Option<TraySpot> {
+    #[cfg(windows)]
+    return windows::tray_spot();
+    #[cfg(not(windows))]
     return None;
 }
 

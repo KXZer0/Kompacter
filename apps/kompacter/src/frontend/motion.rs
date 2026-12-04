@@ -250,6 +250,16 @@ impl App {
         }
     }
 
+    /// Save where the tray icon was seen, when it moved, so the next start opens there.
+    fn keep_tray_spot(&self) {
+        let Some(spot) = sys::tray_spot() else { return };
+        let saved = self.settings.borrow().tray_spot;
+        if saved.is_none_or(|old| spot.moved_from(&old)) {
+            self.settings.borrow_mut().tray_spot = Some(spot);
+            let _ = crate::app::settings::save(&self.settings.borrow());
+        }
+    }
+
     fn set_flyout_input_height(&self, height: f32) {
         if let Some(hwnd) = hwnd(&self.ui()) {
             let scale = self.ui().window().scale_factor();
@@ -335,6 +345,7 @@ impl App {
         }
         if was_hidden || self.motion.anchor.get().is_none() {
             self.motion.anchor.set(sys::anchor());
+            self.keep_tray_spot();
         }
         self.sync_window_height();
 
