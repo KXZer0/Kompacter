@@ -246,6 +246,23 @@ impl App {
         }
     }
 
+    #[cfg(windows)]
+    pub fn reanchor_after_dpi_change(self: &Rc<Self>) {
+        // Winit can scale the size we just set when the HWND moves to a monitor with a
+        // different DPI. Reapply the anchored bounds after it handles the DPI change.
+        let weak = Rc::downgrade(self);
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            let Some(app) = weak.upgrade() else { return };
+            let ui = app.ui();
+            if ui.window().is_visible() {
+                place(&ui, &app.motion, app.glass, true);
+                if app.glass {
+                    app.set_flyout_input_height(view_height(&ui));
+                }
+            }
+        });
+    }
+
     pub fn close_settings(self: &Rc<Self>) {
         let back = self.motion.settings_return.take().unwrap_or_else(|| {
             if self.current.borrow().is_some() {
