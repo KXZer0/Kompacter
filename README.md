@@ -64,7 +64,7 @@ Until the macOS builds are notarized, macOS blocks the first start: right-click 
 
 <p align="center"><img src="docs/media/settings.gif" alt="Kompacter's Settings: choosing a target size and hovering the automatic features to preview them" width="720"></p>
 
-**Where it lives.** On Windows it sits in the tray above the clock. On Linux it opens right beside the tray icon. On macOS it opens right above its Dock icon, and you can drop files on that icon.
+**Where it lives.** On Windows it sits in the tray and opens right beside its icon, wherever the taskbar is (bottom, top or either side). On Linux it opens right beside the tray icon. On macOS it opens right above its Dock icon, and you can drop files on that icon.
 
 <p align="center"><img src="docs/media/linux.gif" alt="Linux: clicking Kompacter's tray icon in the top bar opens the panel right below it" width="720"></p>
 

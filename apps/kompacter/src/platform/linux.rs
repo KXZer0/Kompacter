@@ -13,6 +13,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::placement;
+
 mod activation;
 pub mod clipboard_watch;
 mod shortcut;
@@ -486,10 +488,12 @@ fn tray_host_available(session: &zbus::blocking::Connection) -> bool {
 }
 
 /// The free area of the monitor under the mouse (the screen minus panels, from
-/// `_NET_WORKAREA`), anchored on the side that holds the panel with the tray: a top bar
-/// (GNOME, Xfce) drops the panel down from the top right, a bottom one (KDE, Cinnamon)
-/// raises it from the bottom right. `None` on Wayland, where the compositor places
-/// windows and ignores positions, or without an X server.
+/// `_NET_WORKAREA`), with the panel against the bar that holds the tray. A click on the
+/// tray icon leaves the mouse on that bar: the panel opens in its corner on the click's
+/// side (the tray doesn't say exactly where its icon is). Opened another way, it opens
+/// in the end corner of the widest bar: top right under GNOME's and Xfce's top bar,
+/// bottom right above KDE's or Cinnamon's. `None` on Wayland, where the compositor
+/// places windows and ignores positions, or without an X server.
 pub fn anchor() -> Option<super::Anchor> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         return None;
@@ -561,10 +565,6 @@ fn x11_anchor(conn: &impl x11rb::connection::Connection, screen: usize) -> Optio
     if free.0 >= free.2 || free.1 >= free.3 {
         return None;
     }
-    let top_bar = free.1 - monitor.1;
-    let bottom_bar = monitor.3 - free.3;
-    let from_top = top_bar > bottom_bar;
-
     // The scale winit gives the window on X11.
     let scale = std::env::var("WINIT_X11_SCALE_FACTOR")
         .ok()
@@ -577,15 +577,13 @@ fn x11_anchor(conn: &impl x11rb::connection::Connection, screen: usize) -> Optio
         .filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or(1.0);
 
-    Some(super::Anchor {
-        free,
-        scale,
-        at: if from_top {
-            super::At::TopRight
-        } else {
-            super::At::BottomRight
-        },
-    })
+    let (l, t, r, b) = free;
+    let on_bar = !((l..r).contains(&px) && (t..b).contains(&py));
+    if on_bar {
+        return placement::near_point((px, py), &[], monitor, free, scale);
+    }
+    let edge = placement::widest_edge(monitor, free);
+    placement::anchor(edge, placement::Along::End, &[], monitor, free, scale)
 }
 
 #[cfg(test)]

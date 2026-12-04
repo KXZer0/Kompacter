@@ -2,6 +2,9 @@
 
 pub mod clipboard_watch;
 pub(super) mod preview_audio;
+mod tray;
+
+pub use tray::{note_tray_click, tray_anchor};
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -124,60 +127,6 @@ pub fn copy_files(paths: &[PathBuf]) -> Result<(), String> {
         } else {
             Err("couldn't put the file on the clipboard".into())
         }
-    }
-}
-
-/// Bottom-right corner of the free screen area (screen minus taskbar) on the monitor
-/// under the mouse, and that monitor's scale (1.0 = 100%). An auto-hiding taskbar
-/// doesn't count in the work area, so its space is kept free here too: the flyout
-/// always sits where it would sit above a visible taskbar.
-pub fn corner() -> Option<(i32, i32, f64)> {
-    use windows_sys::Win32::UI::Shell::{
-        SHAppBarMessage, ABE_BOTTOM, ABE_RIGHT, ABM_GETSTATE, ABM_GETTASKBARPOS, ABS_AUTOHIDE,
-        APPBARDATA,
-    };
-    unsafe {
-        let mut pt = POINT { x: 0, y: 0 };
-        GetCursorPos(&mut pt);
-        let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-        let mut info: MONITORINFO = std::mem::zeroed();
-        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(mon, &mut info) == 0 {
-            return None;
-        }
-        let RECT {
-            mut right,
-            mut bottom,
-            ..
-        } = info.rcWork;
-        let (mut dx, mut dy) = (96u32, 96u32);
-        GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-        let scale = dx as f64 / 96.0;
-
-        let mut abd: APPBARDATA = std::mem::zeroed();
-        abd.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
-        let auto = SHAppBarMessage(ABM_GETSTATE, &mut abd) as u32 & ABS_AUTOHIDE != 0;
-        if auto && SHAppBarMessage(ABM_GETTASKBARPOS, &mut abd) != 0 {
-            let r = abd.rc;
-            let on_this = MonitorFromPoint(
-                POINT {
-                    x: (r.left + r.right) / 2,
-                    y: (r.top + r.bottom) / 2,
-                },
-                MONITOR_DEFAULTTONEAREST,
-            ) == mon;
-            let fallback = (48.0 * scale) as i32;
-            if on_this && abd.uEdge == ABE_BOTTOM {
-                let h = (r.bottom - r.top).max(0);
-                let h = if h < 20 { fallback } else { h };
-                bottom = bottom.min(info.rcMonitor.bottom - h);
-            } else if on_this && abd.uEdge == ABE_RIGHT {
-                let w = (r.right - r.left).max(0);
-                let w = if w < 20 { fallback } else { w };
-                right = right.min(info.rcMonitor.right - w);
-            }
-        }
-        Some((right, bottom, scale))
     }
 }
 
@@ -388,8 +337,9 @@ pub fn resize_flyout(hwnd: isize, x: i32, y: i32, width: i32, height: i32) -> bo
     }
 }
 
-/// Keep the transparent area above the visible card out of hit testing.
-pub fn clip_flyout_input(hwnd: isize, height: f32, scale: f32) -> bool {
+/// Keep the transparent area beyond the visible card out of hit testing: above it, or
+/// below it when the card hangs from a bar at the top.
+pub fn clip_flyout_input(hwnd: isize, height: f32, scale: f32, from_top: bool) -> bool {
     use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
     use windows_sys::Win32::UI::Shell::SetWindowSubclass;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
@@ -404,8 +354,13 @@ pub fn clip_flyout_input(hwnd: isize, height: f32, scale: f32) -> bool {
             return false;
         }
         let width = rect.right - rect.left;
-        let bottom = rect.bottom - rect.top;
-        let top = (bottom - (height * scale).ceil() as i32).max(0);
+        let full = rect.bottom - rect.top;
+        let card = ((height * scale).ceil() as i32).min(full);
+        let (top, bottom) = if from_top {
+            (0, card)
+        } else {
+            (full - card, full)
+        };
         let region = CreateRectRgn(0, top, width, bottom);
         if region.is_null() {
             return false;

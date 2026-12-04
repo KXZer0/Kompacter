@@ -1,11 +1,14 @@
 //! The few things that talk to the operating system directly: files on the clipboard,
-//! the screen corner above the taskbar, the Recycle Bin, start with Windows, making sure
-//! only one Kompacter runs, the global shortcut and the paste guard. Each system has its
-//! own module; what one system lacks has a stub in `imp`.
+//! where the tray icon is (the panel opens beside it), the Recycle Bin, start with
+//! Windows, making sure only one Kompacter runs, the global shortcut and the paste guard.
+//! Each system has its own module; what one system lacks has a stub in `imp`.
 
 use std::path::{Path, PathBuf};
 
 mod capabilities;
+// Windows uses all of it; Linux only the corner placements; macOS none (the Dock).
+#[cfg_attr(not(windows), allow(dead_code))]
+mod placement;
 pub use capabilities::{watch_copies_support, CAPABILITIES, TRASH_NAME};
 
 #[cfg(target_os = "linux")]
@@ -63,29 +66,34 @@ pub struct Anchor {
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum At {
-    /// Rising from a taskbar at the bottom right (Windows, most Linux panels).
-    BottomRight,
-    /// Hanging from a top bar at the top right (GNOME, Xfce).
-    TopRight,
-    /// Right above a Dock icon at the bottom, centred on this x.
+    /// Above a bar at the bottom (a taskbar, panel or Dock), centred on this x.
     Above(i32),
-    /// Beside a Dock icon on the left or right edge, centred on this y.
+    /// Below a bar at the top (a menu bar, top panel or taskbar), centred on this x.
+    Below(i32),
+    /// Beside a bar on the left or right edge, centred on this y.
     RightOf(i32),
     LeftOf(i32),
 }
 
-/// The panel's anchor, or `None` where the system places windows itself (Wayland, macOS).
+/// The panel's anchor: beside the tray icon, against the bar that holds it. `None`
+/// where the system places windows itself (Wayland) or nothing is known.
 pub fn anchor() -> Option<Anchor> {
     #[cfg(target_os = "linux")]
     return linux::anchor();
     #[cfg(target_os = "macos")]
     return macos::anchor();
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    return corner().map(|(right, bottom, scale)| Anchor {
-        free: (i32::MIN / 2, i32::MIN / 2, right, bottom),
-        scale,
-        at: At::BottomRight,
-    });
+    #[cfg(windows)]
+    return windows::tray_anchor();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    return None;
+}
+
+/// A click on the tray icon: remembered, so the panel can open beside the icon even
+/// where the system can't say where the icon is. (Linux asks for the mouse itself.)
+#[cfg(not(target_os = "linux"))]
+pub fn note_tray_click() {
+    #[cfg(windows)]
+    windows::note_tray_click();
 }
 
 /// Kompacter's entry among the programs the system starts at login.
@@ -567,10 +575,6 @@ mod imp {
         }
         Err("not supported on this system yet".into())
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    pub fn corner() -> Option<(i32, i32, f64)> {
-        None
-    }
     pub fn cursor() -> Option<(i32, i32)> {
         None
     }
@@ -591,7 +595,7 @@ mod imp {
     pub fn resize_flyout(_hwnd: isize, _x: i32, _y: i32, _width: i32, _height: i32) -> bool {
         false
     }
-    pub fn clip_flyout_input(_hwnd: isize, _height: f32, _scale: f32) -> bool {
+    pub fn clip_flyout_input(_hwnd: isize, _height: f32, _scale: f32, _from_top: bool) -> bool {
         false
     }
     pub fn set_explorer_menu(_on: bool) {}

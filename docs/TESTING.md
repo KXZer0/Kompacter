@@ -12,6 +12,27 @@ and, if you can, Windows 10. Tick each one off; anything that fails, note what h
       restarts: note which).
 - [ ] Kompacter starts with Windows (sign out and in). Turning it off in Settings sticks.
 
+## Where the flyout opens
+
+Click the tray icon with the taskbar on each edge (Settings → Personalization → Taskbar
+on Windows 10; on Windows 11 a tool such as ExplorerPatcher or a replacement shell).
+
+- [ ] Taskbar at the bottom: the flyout rises above the tray, centred on the icon and
+      never past the screen's right edge.
+- [ ] Taskbar at the top: it hangs below the taskbar and the card unfolds downward.
+- [ ] Taskbar on the left and on the right: it opens beside the taskbar, level with the
+      icon.
+- [ ] Auto-hidden taskbar: the flyout leaves room for it on every edge.
+- [ ] A replacement shell with its own menu bar (WaC OS, for one): it opens under the bar.
+      Centred on the icon means the shell says where the icon is; in the bar's corner on
+      the click's side means it doesn't, and Kompacter used the click.
+- [ ] With the icon in the ^ overflow: the flyout opens above the taskbar, not up by the
+      overflow.
+- [ ] Ctrl+Alt+K with the mouse on another monitor opens it on that monitor, at the
+      taskbar's tray end.
+- [ ] Linux (X11): with a panel on each edge, a click on the tray icon opens it in that
+      panel's corner on the click's side.
+
 ## Opening files
 
 - [ ] Drop a big video on the window: it shows "too big", Compress makes a file that fits,
