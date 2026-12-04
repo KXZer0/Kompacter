@@ -1,7 +1,8 @@
 // The Kompacter flyout: a calm 360×472 card; the trimmer and settings are taller.
 // Rust owns the logic (src/app/mod.rs) and sets the properties below; this file only draws.
 //
-// With translucency the rounded card floats inside the window and folds toward the taskbar.
+// With translucency the rounded card floats inside the window and folds toward the taskbar
+// (or the top bar, when the tray is up there).
 // On a plain window, Rust slides the window in and out.
 
 import { Theme, Fx, Icon, AppLogo, Btn, IconBtn, Kbd, Switch, Seg, Appear, Tip, Dropdown } from "theme.slint";
@@ -129,6 +130,8 @@ export component AppWindow inherits Window {
     in-out property <bool> dragging;
     /// The card is open (floating card grows/folds with this).
     in-out property <bool> opened: true;
+    /// The flyout hangs from a bar at the top: the card unfolds down from it.
+    in property <bool> from-top;
     in property <bool> resident-controls;
     /// Window content height (Rust delays shrinking until the card has folded in).
     in property <length> win-h: 472px;
@@ -408,8 +411,8 @@ export component AppWindow inherits Window {
     }
 
     card := Rectangle {
-        // Animate the card inside a stationary native window. Keep the bottom anchored
-        // and clip the contents as they are revealed from the taskbar.
+        // Animate the card inside a stationary native window. Keep the edge that faces
+        // the taskbar (or top bar) anchored and clip the contents as they are revealed.
         property <length> vh: root.full-h;
         animate vh { duration: Fx.glass && Fx.rich && root.opened ? 180ms : 0ms; easing: cubic-bezier(0.32, 0.72, 0, 1); }
         property <float> reveal: !Fx.glass || !Fx.rich || root.opened ? 1 : 0;
@@ -418,7 +421,7 @@ export component AppWindow inherits Window {
             easing: root.opened ? cubic-bezier(0.32, 0.72, 0, 1) : ease-in-out;
         }
         x: root.inset;
-        y: root.height - root.inset - self.height;
+        y: root.from-top ? root.inset : root.height - root.inset - self.height;
         width: 360px;
         height: Math.min(self.vh * self.reveal, Math.max(0px, root.height - 2 * root.inset));
         // A stroked zero-height rectangle still paints a horizontal line.

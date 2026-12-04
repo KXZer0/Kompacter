@@ -57,8 +57,21 @@ pub fn view_height(ui: &AppWindow) -> f32 {
     }
 }
 
-/// Position the flyout above the taskbar, with room for the slide at its bottom edge.
+/// The flyout hangs from a bar at the top: its card unfolds downward from there.
+fn from_top(motion: &Motion) -> bool {
+    matches!(
+        motion.anchor.get(),
+        Some(sys::Anchor {
+            at: sys::At::Below(_),
+            ..
+        })
+    )
+}
+
+/// Position the flyout against the bar with the tray icon (or the Dock), with room for
+/// the slide at the edge that faces it.
 fn place(ui: &AppWindow, motion: &Motion, glass: bool, resize: bool) {
+    ui.set_from_top(from_top(motion));
     // Rust owns the native size. In particular, a hidden flyout may still have
     // the dimensions of Settings even though its next view is shorter.
     let (inset, margin) = if glass { (12.0, 0.0) } else { (0.0, 12.0) };
@@ -88,9 +101,9 @@ fn place(ui: &AppWindow, motion: &Motion, glass: bool, resize: bool) {
             scale: window,
             at: match anchor.at {
                 sys::At::Above(x) => sys::At::Above(px(x)),
+                sys::At::Below(x) => sys::At::Below(px(x)),
                 sys::At::RightOf(y) => sys::At::RightOf(px(y)),
                 sys::At::LeftOf(y) => sys::At::LeftOf(px(y)),
-                at => at,
             },
         }
     };
@@ -104,14 +117,13 @@ fn place(ui: &AppWindow, motion: &Motion, glass: bool, resize: bool) {
         (f64::from(1.0 - motion.reveal.get()) * 24.0 * scale).round() as i32
     };
     let (left, top, right, bottom) = anchor.free;
-    // Centred on the Dock icon, but never past the edges of the free area.
+    // Centred on the tray or Dock icon, but never past the edges of the free area.
     let centre =
         |at: i32, size: i32, low: i32, high: i32| (at - size / 2).min(high - size - m).max(low + m);
     // Each placement slides in from the taskbar, top bar or Dock it sits against.
     let (x, y) = match anchor.at {
-        sys::At::BottomRight => (right - w - m, bottom - h - m + offset),
-        sys::At::TopRight => (right - w - m, top + m - offset),
         sys::At::Above(cx) => (centre(cx, w, left, right), bottom - h - m + offset),
+        sys::At::Below(cx) => (centre(cx, w, left, right), top + m - offset),
         sys::At::RightOf(cy) => (left + m - offset, centre(cy, h, top, bottom)),
         sys::At::LeftOf(cy) => (right - w - m + offset, centre(cy, h, top, bottom)),
     };
@@ -240,7 +252,8 @@ impl App {
 
     fn set_flyout_input_height(&self, height: f32) {
         if let Some(hwnd) = hwnd(&self.ui()) {
-            if sys::clip_flyout_input(hwnd, height + 24.0, self.ui().window().scale_factor()) {
+            let scale = self.ui().window().scale_factor();
+            if sys::clip_flyout_input(hwnd, height + 24.0, scale, from_top(&self.motion)) {
                 self.motion.input_height.set(height);
             }
         }

@@ -990,6 +990,8 @@ pub(crate) fn start() -> Result<(), slint::PlatformError> {
     if let Some(tray) = app.tray.borrow().as_ref() {
         let weak = Rc::downgrade(&app);
         tray.on_open(move || {
+            // The mouse is on the icon (or its menu): the flyout opens beside it.
+            sys::note_tray_click();
             if let Some(app) = weak.upgrade() {
                 #[cfg(target_os = "macos")]
                 app.activate(Vec::new());
