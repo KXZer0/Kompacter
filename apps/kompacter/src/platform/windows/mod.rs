@@ -130,6 +130,37 @@ pub fn copy_files(paths: &[PathBuf]) -> Result<(), String> {
     }
 }
 
+/// A hidden window of Kompacter's own that owns the flyout (made once, never shown).
+/// Windows that have an owner aren't app windows, so taskbars, docks and Alt+Tab leave
+/// the flyout out under Explorer and replacement shells alike. It's in the same
+/// process and thread as the flyout, so nothing is tied to another program.
+pub fn flyout_owner() -> Option<isize> {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
+    static OWNER: OnceLock<isize> = OnceLock::new();
+    let owner = *OWNER.get_or_init(|| {
+        let class = wide("STATIC");
+        let title = wide("Kompacter");
+        unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            ) as isize
+        }
+    });
+    (owner != 0).then_some(owner)
+}
+
 /// Mouse position on screen, in physical pixels.
 pub fn cursor() -> Option<(i32, i32)> {
     let mut pt = POINT { x: 0, y: 0 };
