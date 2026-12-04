@@ -11,6 +11,9 @@ and, if you can, Windows 10. Tick each one off; anything that fails, note what h
       screen, and its switch moves the icon out of the ^ menu (now, or after Explorer
       restarts: note which).
 - [ ] Kompacter starts with Windows (sign out and in). Turning it off in Settings sticks.
+- [ ] The open flyout has no taskbar button and isn't in Alt+Tab, and under a replacement
+      shell (WaC OS) no dock icon either. It still stays on top, takes the keyboard,
+      hides when you click elsewhere, and takes files dropped from Explorer.
 
 ## Where the flyout opens
 

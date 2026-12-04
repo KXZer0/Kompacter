@@ -826,10 +826,17 @@ fn select_backend(gpu: bool) -> Result<(), slint::PlatformError> {
             {
                 let _ = gpu;
                 use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
-                attrs
+                let attrs = attrs
                     .with_skip_taskbar(true)
                     .with_undecorated_shadow(false)
-                    .with_corner_preference(CornerPreference::DoNotRound)
+                    .with_corner_preference(CornerPreference::DoNotRound);
+                // Owned, the flyout isn't an app window: no taskbar button or dock icon
+                // under any shell, and not in Alt+Tab (`with_skip_taskbar` only asks
+                // Explorer's taskbar). Always on top and focus are unchanged.
+                match sys::flyout_owner() {
+                    Some(owner) => attrs.with_owner_window(owner),
+                    None => attrs,
+                }
             }
             // The rounded card and its shadow are drawn by the UI on a clear window,
             // as on Windows and Linux, so AppKit's square window shadow stays off.
