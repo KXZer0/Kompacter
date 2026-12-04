@@ -9,6 +9,7 @@
 //! (screenshots, mostly) are resized and, past the first step, reduced to 256 colors
 //! (transparency kept), and everything is repacked at maximum compression. Pictures keep
 //! their names and formats, so nothing that points at them needs to change.
+//! Members that don't need image processing are streamed into the new zip.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -255,17 +256,46 @@ fn shrink_office(ctx: &Ctx, src: &Path, out: &Path, tmp: &Path, side: u32, q: u3
     let bad =
         |e: zip::result::ZipError| Error::Unsupported(format!("can't read this document: {e}"));
     let mut zin = zip::ZipArchive::new(std::fs::File::open(src)?).map_err(bad)?;
-    let mut zout = zip::ZipWriter::new(std::fs::File::create(out)?);
+    let parent = out.parent().unwrap_or_else(|| Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    let mut zout = zip::ZipWriter::new(staged.as_file_mut());
+    let mut buffer = [0; 64 * 1024];
     for i in 0..zin.len() {
         if ctx.cancel.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
         let mut entry = zin.by_index(i).map_err(bad)?;
         let name = entry.name().map_err(bad)?.to_string();
+        // OpenDocument needs "mimetype" first and uncompressed; everything else: smallest.
+        let opts = if name == "mimetype" {
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored)
+        } else {
+            SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Deflated)
+                .compression_level(Some(9))
+        };
+        zout.start_file(name.as_str(), opts).map_err(bad)?;
+        let lower = name.to_ascii_lowercase();
+        let image = lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg");
+        if !image || entry.size() < MIN_BYTES as u64 {
+            loop {
+                if ctx.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(Error::Cancelled);
+                }
+                let n = match entry.read(&mut buffer) {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    read => read?,
+                };
+                if n == 0 {
+                    break;
+                }
+                zout.write_all(&buffer[..n])?;
+            }
+            continue;
+        }
         let mut data = Vec::new();
         entry.read_to_end(&mut data)?;
         drop(entry);
-        let lower = name.to_ascii_lowercase();
         if lower.ends_with(".png") && data.len() >= MIN_BYTES {
             let input = tmp.join(format!("in{i}.png"));
             std::fs::write(&input, &data)?;
@@ -295,17 +325,12 @@ fn shrink_office(ctx: &Ctx, src: &Path, out: &Path, tmp: &Path, side: u32, q: u3
                 }
             }
         }
-        // OpenDocument needs "mimetype" first and uncompressed; everything else: smallest.
-        let opts = if name == "mimetype" {
-            SimpleFileOptions::default().compression_method(CompressionMethod::Stored)
-        } else {
-            SimpleFileOptions::default()
-                .compression_method(CompressionMethod::Deflated)
-                .compression_level(Some(9))
-        };
-        zout.start_file(name.as_str(), opts).map_err(bad)?;
         zout.write_all(&data)?;
     }
     zout.finish().map_err(bad)?;
+    if ctx.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    staged.persist(out).map_err(|e| e.error)?;
     Ok(())
 }
