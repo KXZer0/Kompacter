@@ -656,6 +656,60 @@ fn office_pictures_are_shrunk_and_it_stays_a_document() {
 }
 
 #[test]
+fn office_non_image_members_keep_their_bytes_and_order() {
+    use std::io::{Read, Write};
+    use zip::CompressionMethod;
+    if !have_ffmpeg() {
+        return eprintln!("ffmpeg missing, skipping");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("report.odt");
+    let members = [
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.text".to_vec(),
+        ),
+        ("content.xml", b"<office:document/>".repeat(8_000)),
+        ("Media/recording.wav", vec![0xa5; 4 * 1024 * 1024 + 137]),
+        ("Pictures/", Vec::new()),
+        ("Pictures/small.PNG", vec![0x89; 24 * 1024 - 1]),
+        ("Pictures/small.JpEg", vec![0xff; 24 * 1024 - 1]),
+    ];
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&src).unwrap());
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for (name, bytes) in &members {
+        z.start_file(*name, stored).unwrap();
+        z.write_all(bytes).unwrap();
+    }
+    z.finish().unwrap();
+
+    let size = std::fs::metadata(&src).unwrap().len();
+    let mut opts = Options::new(size / 4);
+    opts.out_dir = Some(dir.path().join("out"));
+    let res = run(&Engine::default(), &src, &opts);
+    assert!(res.fits);
+    assert_eq!(res.path.extension().unwrap(), "odt");
+    let mut out = zip::ZipArchive::new(std::fs::File::open(&res.path).unwrap()).unwrap();
+    assert_eq!(out.len(), members.len());
+    for (i, (name, bytes)) in members.iter().enumerate() {
+        let mut entry = out.by_index(i).unwrap();
+        assert_eq!(entry.name().unwrap(), *name);
+        assert_eq!(
+            entry.compression(),
+            if i == 0 {
+                CompressionMethod::Stored
+            } else {
+                CompressionMethod::Deflated
+            }
+        );
+        let mut actual = Vec::new();
+        entry.read_to_end(&mut actual).unwrap();
+        assert_eq!(actual, *bytes, "{name}");
+    }
+}
+
+#[test]
 fn glb_textures_are_shrunk_and_it_stays_a_model() {
     if !have_ffmpeg() {
         return eprintln!("ffmpeg missing, skipping");
