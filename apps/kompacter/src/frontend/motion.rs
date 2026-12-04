@@ -247,14 +247,19 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub fn reanchor_after_dpi_change(self: &Rc<Self>) {
+    pub fn reanchor_after_dpi_change(self: &Rc<Self>, scale_factor: f64) {
         // Winit can scale the size we just set when the HWND moves to a monitor with a
         // different DPI. Reapply the anchored bounds after it handles the DPI change.
         let weak = Rc::downgrade(self);
         slint::Timer::single_shot(Duration::ZERO, move || {
             let Some(app) = weak.upgrade() else { return };
             let ui = app.ui();
-            if ui.window().is_visible() {
+            let at_anchor_scale = app
+                .motion
+                .anchor
+                .get()
+                .is_some_and(|anchor| anchor.scale == scale_factor);
+            if at_anchor_scale && ui.window().is_visible() {
                 place(&ui, &app.motion, app.glass, true);
                 if app.glass {
                     app.set_flyout_input_height(view_height(&ui));

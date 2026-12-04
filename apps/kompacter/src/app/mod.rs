@@ -1032,8 +1032,8 @@ pub(crate) fn start() -> Result<(), slint::PlatformError> {
             match event {
                 winit::event::WindowEvent::Focused(false) => a.away(),
                 #[cfg(windows)]
-                winit::event::WindowEvent::ScaleFactorChanged { .. } => {
-                    a.reanchor_after_dpi_change();
+                winit::event::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                    a.reanchor_after_dpi_change(*scale_factor);
                 }
                 winit::event::WindowEvent::HoveredFile(_) => a.file_hover(true),
                 winit::event::WindowEvent::HoveredFileCancelled => a.file_hover(false),
