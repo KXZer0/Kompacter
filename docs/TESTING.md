@@ -16,6 +16,9 @@ and, if you can, Windows 10. Tick each one off; anything that fails, note what h
 
 - [ ] Drop a big video on the window: it shows "too big", Compress makes a file that fits,
       and it's on the clipboard (paste it into a chat or a folder).
+- [ ] With two monitors at different Windows scaling settings, reopen the flyout on
+      each monitor, compress an image, and check that Show in Folder and Another remain
+      above the taskbar.
 - [ ] Right-click → **Kompact** on one file, several files, and a folder (Windows 11:
       under "Show more options").
 - [ ] Ctrl+Alt+K with a big file copied opens the quick bar.
