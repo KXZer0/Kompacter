@@ -205,7 +205,7 @@ fn encode_still(
     }
 
     // Resolution takes priority so detail such as small text remains legible: each
-    // size gets the highest quality that fits, down to a floor. Only the last size goes
+    // size searches for a fitting quality, down to a floor. Only the last size goes
     // below it; before that, a smaller picture looks better than a blockier big one. A
     // smaller resolution's high-quality encode can be larger than a bigger one's
     // low-quality encode, so a miss never skips another resolution.
@@ -386,10 +386,10 @@ fn frame(
 /// Most qualities encoded at once. The encoders use one core each, so a few side by side
 /// cut the wall time of the search; each holds its own buffers for the picture, so this
 /// stays small.
-const MAX_PARALLEL_ENCODES: usize = 4;
+const MAX_PARALLEL_ENCODES: usize = 3;
 
-/// The highest quality from `top` down to `floor` whose encode fits `target` (the size
-/// grows with quality). `Err` is the size at `floor` when not even that fits.
+/// Bisect the quality range to find an encode that fits `target`. `Err` is the size at
+/// `floor` when even that encode exceeds the target.
 fn best_quality(
     top: u8,
     floor: u8,
@@ -402,16 +402,9 @@ fn best_quality(
     search_quality(top, floor, target, width, encode)
 }
 
-/// `best_quality` with up to `width` encodes per round, run side by side. The answer is
-/// the same exact quality a one-at-a-time bisection finds; only the rounds differ:
-///
-/// - The floor goes first, alone: it's the quickest encode (low qualities take a fraction
-///   of the time of high ones), and when it doesn't fit, this size is out at once.
-/// - With both ends of the remaining range measured, the next round clusters around the
-///   quality the sizes point to (size grows about exponentially with quality), which
-///   usually settles it.
-/// - Otherwise, or when a guess missed, the round spreads over the range, with the top in
-///   it while it's unknown (most pictures that fit at all fit there, and that ends it).
+/// Encode the midpoint and up to two possible next midpoints in parallel. Use the
+/// results in bisection order so every worker count picks the same quality even when
+/// the encoded size dips as quality increases.
 fn search_quality(
     top: u8,
     floor: u8,
@@ -419,112 +412,61 @@ fn search_quality(
     width: usize,
     encode: impl Fn(u8) -> Result<Vec<u8>> + Sync,
 ) -> Result<std::result::Result<Vec<u8>, u64>> {
-    let width = width.max(1);
-    let first = encode(floor)?;
-    if first.len() as u64 > target {
-        return Ok(Err(first.len() as u64));
+    // Try the floor first so oversized resolutions still take just one encode.
+    let mut best = encode(floor)?;
+    if best.len() as u64 > target {
+        return Ok(Err(best.len() as u64));
     }
-    // The highest quality known to fit, with its encode; the lowest known not to (or one
-    // past the top), with its size once measured.
-    let (mut fits, mut best) = (u16::from(floor), first);
-    let (mut over, mut over_size) = (u16::from(top) + 1, None);
-    let mut guessed = false;
-    // (A picture whose size dips as quality rises can leave a fit above a miss; the
-    // highest fit found is kept, as with bisection.)
-    while over > fits + 1 {
-        let (low, high) = (fits + 1, over - 1);
-        let round = match over_size {
-            Some(miss) if !guessed => {
-                guessed = true;
-                let guess = interpolate((fits, best.len() as u64), (over, miss), target);
-                cluster(low, high, guess, width)
-            }
-            _ => {
-                guessed = false;
-                spread(low, high, u16::from(top), width)
-            }
-        };
-        for (q, data) in round.iter().zip(encode_each(&round, &encode)?) {
-            let size = data.len() as u64;
-            if size <= target {
-                if *q > fits {
-                    (fits, best) = (*q, data);
-                }
-            } else if *q < over {
-                (over, over_size) = (*q, Some(size));
+    let (mut fits, mut over) = (u16::from(floor), u16::from(top) + 1);
+    while let Some(mid) = midpoint(fits, over) {
+        let mut round = vec![mid];
+        round.extend(
+            [midpoint(fits, mid), midpoint(mid, over)]
+                .into_iter()
+                .flatten()
+                .take(width.saturating_sub(1)),
+        );
+        let mut results = encode_each(&round, &encode);
+        while let Some(next) = midpoint(fits, over) {
+            let Some(index) = results.iter().position(|(q, _)| *q == next) else {
+                break;
+            };
+            let (_, result) = results.swap_remove(index);
+            // An encode error matters only if bisection reaches that quality.
+            let data = result?;
+            if data.len() as u64 <= target {
+                (fits, best) = (next, data);
+            } else {
+                over = next;
             }
         }
     }
     Ok(Ok(best))
 }
 
-/// The highest quality between a fitting `(quality, size)` and a missing one that
-/// should still fit `target`, reading size as exponential in quality.
-fn interpolate((q_fit, s_fit): (u16, u64), (q_miss, s_miss): (u16, u64), target: u64) -> u16 {
-    let (fit, miss, goal) = (
-        s_fit.max(1) as f64,
-        s_miss.max(1) as f64,
-        target.max(1) as f64,
-    );
-    if miss <= fit {
-        return q_fit + (q_miss - q_fit) / 2;
-    }
-    let share = (goal.ln() - fit.ln()) / (miss.ln() - fit.ln());
-    let guess = f64::from(q_fit) + share.clamp(0.0, 1.0) * f64::from(q_miss - q_fit);
-    (guess.floor() as u16).clamp(q_fit + 1, q_miss - 1)
+fn midpoint(low: u16, high: u16) -> Option<u16> {
+    (high > low + 1).then(|| low + (high - low) / 2)
 }
 
-/// `width` consecutive qualities in `low..=high` around `guess`, centred on the step
-/// from `guess` (fits) to `guess + 1` (doesn't).
-fn cluster(low: u16, high: u16, guess: u16, width: usize) -> Vec<u16> {
-    let width = width as u16;
-    if high - low < width {
-        return (low..=high).collect();
-    }
-    let start = guess
-        .saturating_sub((width - 1) / 2)
-        .clamp(low, high + 1 - width);
-    (start..start + width).collect()
-}
-
-/// `width` qualities spread evenly over `low..=high`. While the top is unknown and more
-/// than one encode runs at a time, it is one of them. One at a time, this is bisection.
-fn spread(low: u16, high: u16, top: u16, width: usize) -> Vec<u16> {
-    let width = width as u16;
-    if high - low < width {
-        return (low..=high).collect();
-    }
-    let (mut points, end, inner) = if high == top && width > 1 {
-        (vec![top], high - 1, width - 1)
-    } else {
-        (Vec::new(), high, width)
-    };
-    // Points cut `low - 1 ..= end + 1` into `inner + 1` equal parts.
-    let span = end + 2 - low;
-    points.extend((1..=inner).map(|i| low - 1 + i * span / (inner + 1)));
-    points.sort_unstable();
-    points.dedup();
-    points
-}
-
-/// `encode` for each quality, side by side, results in the same order.
+/// Encode each quality side by side and keep its result for the search.
 fn encode_each(
     qualities: &[u16],
     encode: &(impl Fn(u8) -> Result<Vec<u8>> + Sync),
-) -> Result<Vec<Vec<u8>>> {
-    let q8 = |q: u16| u8::try_from(q).unwrap_or(u8::MAX);
-    let Some((&first, rest)) = qualities.split_first() else {
-        return Ok(Vec::new());
-    };
+) -> Vec<(u16, Result<Vec<u8>>)> {
+    // Every sample is below the upper bound, which is at most u8::MAX + 1.
+    let encode_quality = |q: u16| (q, encode(q as u8));
+    let (&first, rest) = qualities
+        .split_first()
+        .expect("round contains its midpoint");
     if rest.is_empty() {
-        return Ok(vec![encode(q8(first))?]);
+        return vec![encode_quality(first)];
     }
     std::thread::scope(|scope| {
         let others: Vec<_> = rest
             .iter()
-            .map(|&q| scope.spawn(move || encode(q8(q))))
+            .map(|&q| scope.spawn(move || encode_quality(q)))
             .collect();
-        let mine = encode(q8(first));
+        let mine = encode_quality(first);
         let others = others.into_iter().map(|h| {
             h.join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -1217,79 +1159,90 @@ mod tests {
             (100.0 * (q / 12.0).exp2() + 37.0 * q + (q * 7.0) % 5.0) as u64
         };
         let (low, high) = (photo(JPEG_FLOOR), photo(JPEG_TOP));
-        let (mut worst, mut total, mut targets) = ([0usize; 7], [0usize; 7], 0);
-        for target in (low - 10..high + 10).step_by(7) {
+        let mut total_rounds = [0; MAX_PARALLEL_ENCODES];
+        for target in (low - 10..high + 10).step_by(101) {
             let truth = (JPEG_FLOOR..=JPEG_TOP)
                 .rev()
                 .find(|&q| photo(q) <= target)
                 .ok_or(low);
-            for width in 1..=6 {
+            for (index, total) in total_rounds.iter_mut().enumerate() {
+                let width = index + 1;
                 let (found, rounds, _) = search(&photo, target, width);
                 assert_eq!(found, truth, "target {target}, width {width}");
-                worst[width] = worst[width].max(rounds);
-                total[width] += rounds;
+                *total += rounds;
             }
-            targets += 1;
         }
-        let average = total.map(|t| t as f64 / f64::from(targets));
-        // Plain bisection takes 1 + 6 encodes for this range almost every time. One at a
-        // time, the guesses save about one on average (a missed guess can cost one).
-        // Four at a time (the usual case): the floor, then about two rounds.
-        assert!(average[1] < 6.2, "{average:?}");
-        assert!(worst[1] <= 8, "{worst:?}");
-        assert!(average[4] < 3.3, "{average:?}");
-        assert!(worst[4] <= 4, "{worst:?}");
+        assert!(total_rounds[2] < total_rounds[1], "{total_rounds:?}");
+        assert!(total_rounds[1] < total_rounds[0], "{total_rounds:?}");
     }
 
     #[test]
-    fn quality_search_stops_early_at_either_end() {
+    fn quality_search_handles_both_ends() {
         let photo = |q: u8| u64::from(q) * 1000;
         // The floor doesn't fit: one encode, its size back.
-        let (found, rounds, encodes) = search(&photo, 1000, 4);
+        let (found, rounds, encodes) = search(&photo, 1000, MAX_PARALLEL_ENCODES);
         assert_eq!((found, rounds, encodes), (Err(45_000), 1, 1));
-        // Everything fits: the floor, then the top in the next round settles it.
-        let (found, rounds, _) = search(&photo, u64::MAX, 4);
-        assert_eq!((found, rounds), (Ok(JPEG_TOP), 2));
+        let (found, rounds, _) = search(&photo, u64::MAX, MAX_PARALLEL_ENCODES);
+        assert_eq!((found, rounds), (Ok(JPEG_TOP), 4));
     }
 
     #[test]
-    fn quality_search_survives_sizes_that_dip() {
-        // Real encoders can shrink a little at a higher quality; any fitting answer is
-        // fine, but the search must end and return something that fits.
+    fn quality_search_matches_serial_when_sizes_dip() {
         let wobbly = |q: u8| 50_000 + u64::from(q) * 100 + u64::from(q % 7) * 450;
+        // The original bisection finds quality 63 at this cap.
+        assert_eq!(search(&wobbly, 56_331, MAX_PARALLEL_ENCODES).0, Ok(63));
         for target in (54_000..60_000).step_by(37) {
-            for width in 1..=6 {
-                if let (Ok(q), _, _) = search(&wobbly, target, width) {
-                    assert!(wobbly(q) <= target, "q{q} at {target}");
-                }
+            let serial = search(&wobbly, target, 1).0;
+            for width in 2..=MAX_PARALLEL_ENCODES {
+                assert_eq!(search(&wobbly, target, width).0, serial, "target {target}");
             }
         }
     }
 
     #[test]
-    fn quality_rounds_stay_in_range() {
-        for (low, high) in [(46, 92), (46, 50), (80, 81), (60, 60)] {
-            for width in 1..=6 {
-                for points in [
-                    spread(low, high, 92, width),
-                    cluster(low, high, (low + high) / 2, width),
-                    cluster(low, high, low, width),
-                    cluster(low, high, high, width),
-                ] {
-                    assert!(!points.is_empty());
-                    assert!(points.len() <= width);
-                    assert!(
-                        points.iter().all(|q| (low..=high).contains(q)),
-                        "{points:?}"
-                    );
-                    assert!(points.windows(2).all(|w| w[0] < w[1]), "{points:?}");
+    fn speculative_encode_error_only_matters_on_search_path() {
+        let encode = |q| {
+            if q == 12 {
+                Err(Error::Unsupported("test encode failed".into()))
+            } else {
+                Ok(vec![q; usize::from(q)])
+            }
+        };
+        let result = search_quality(20, 10, 18, MAX_PARALLEL_ENCODES, encode);
+        assert_eq!(result.unwrap().unwrap(), vec![18; 18]);
+        let result = search_quality(20, 10, 13, MAX_PARALLEL_ENCODES, encode);
+        assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
+    }
+
+    #[test]
+    fn quality_search_keeps_jpeg_and_webp_at_the_same_quality() {
+        let (w, h) = (64, 64);
+        let stop = AtomicBool::new(false);
+        let regression = |shade: &mut dyn FnMut(u32, u32) -> u32| {
+            let mut rgb = Vec::new();
+            for y in 0..h {
+                for x in 0..w {
+                    let value = shade(x, y);
+                    rgb.extend([value as u8, (value + x) as u8, (value + y) as u8]);
                 }
             }
+            rgb
+        };
+        let jpeg_rgb = regression(&mut |x, y| x * 11 + y * 2);
+        let mut seed = 43u32;
+        let webp_rgb = regression(&mut |x, y| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            x * y + (seed >> 25)
+        });
+        let jpeg = |q| encode_jpeg(&jpeg_rgb, (w, h), f32::from(q), &stop);
+        let webp = |q| encode_webp(&webp_rgb, (w, h), false, q, &stop);
+        let jpeg_search = |width| search_quality(JPEG_TOP, JPEG_FLOOR, 1_346, width, jpeg).unwrap();
+        let webp_search = |width| search_quality(WEBP_TOP, WEBP_FLOOR, 2_666, width, webp).unwrap();
+        let (expected_jpeg, expected_webp) = (jpeg_search(1), webp_search(1));
+        for width in 2..=MAX_PARALLEL_ENCODES {
+            assert!(jpeg_search(width) == expected_jpeg, "JPEG width {width}");
+            assert!(webp_search(width) == expected_webp, "WebP width {width}");
         }
-        // While the top is unknown, a parallel round includes it.
-        assert!(spread(46, 92, 92, 4).contains(&92));
-        // One at a time: plain bisection's midpoint.
-        assert_eq!(spread(46, 92, 92, 1), vec![45 + (93 - 45) / 2]);
     }
 
     #[test]
