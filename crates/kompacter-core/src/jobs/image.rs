@@ -383,31 +383,154 @@ fn frame(
     Ok(pixels)
 }
 
-/// The highest quality from `top` down to `floor` whose encode fits `target`, found by
-/// bisection (the size grows with quality). `Err` is the size at `floor` when not even
-/// that fits.
+/// Most qualities encoded at once. The encoders use one core each, so a few side by side
+/// cut the wall time of the search; each holds its own buffers for the picture, so this
+/// stays small.
+const MAX_PARALLEL_ENCODES: usize = 4;
+
+/// The highest quality from `top` down to `floor` whose encode fits `target` (the size
+/// grows with quality). `Err` is the size at `floor` when not even that fits.
 fn best_quality(
     top: u8,
     floor: u8,
     target: u64,
-    mut encode: impl FnMut(u8) -> Result<Vec<u8>>,
+    encode: impl Fn(u8) -> Result<Vec<u8>> + Sync,
 ) -> Result<std::result::Result<Vec<u8>, u64>> {
-    let mut best = encode(floor)?;
-    if best.len() as u64 > target {
-        return Ok(Err(best.len() as u64));
+    let width = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(MAX_PARALLEL_ENCODES);
+    search_quality(top, floor, target, width, encode)
+}
+
+/// `best_quality` with up to `width` encodes per round, run side by side. The answer is
+/// the same exact quality a one-at-a-time bisection finds; only the rounds differ:
+///
+/// - The floor goes first, alone: it's the quickest encode (low qualities take a fraction
+///   of the time of high ones), and when it doesn't fit, this size is out at once.
+/// - With both ends of the remaining range measured, the next round clusters around the
+///   quality the sizes point to (size grows about exponentially with quality), which
+///   usually settles it.
+/// - Otherwise, or when a guess missed, the round spreads over the range, with the top in
+///   it while it's unknown (most pictures that fit at all fit there, and that ends it).
+fn search_quality(
+    top: u8,
+    floor: u8,
+    target: u64,
+    width: usize,
+    encode: impl Fn(u8) -> Result<Vec<u8>> + Sync,
+) -> Result<std::result::Result<Vec<u8>, u64>> {
+    let width = width.max(1);
+    let first = encode(floor)?;
+    if first.len() as u64 > target {
+        return Ok(Err(first.len() as u64));
     }
-    // `fits` fits; `over` is the lowest quality known not to (or one past the top).
-    let (mut fits, mut over) = (floor, top + 1);
-    while over - fits > 1 {
-        let mid = fits + (over - fits) / 2;
-        let data = encode(mid)?;
-        if data.len() as u64 <= target {
-            (fits, best) = (mid, data);
-        } else {
-            over = mid;
+    // The highest quality known to fit, with its encode; the lowest known not to (or one
+    // past the top), with its size once measured.
+    let (mut fits, mut best) = (u16::from(floor), first);
+    let (mut over, mut over_size) = (u16::from(top) + 1, None);
+    let mut guessed = false;
+    // (A picture whose size dips as quality rises can leave a fit above a miss; the
+    // highest fit found is kept, as with bisection.)
+    while over > fits + 1 {
+        let (low, high) = (fits + 1, over - 1);
+        let round = match over_size {
+            Some(miss) if !guessed => {
+                guessed = true;
+                let guess = interpolate((fits, best.len() as u64), (over, miss), target);
+                cluster(low, high, guess, width)
+            }
+            _ => {
+                guessed = false;
+                spread(low, high, u16::from(top), width)
+            }
+        };
+        for (q, data) in round.iter().zip(encode_each(&round, &encode)?) {
+            let size = data.len() as u64;
+            if size <= target {
+                if *q > fits {
+                    (fits, best) = (*q, data);
+                }
+            } else if *q < over {
+                (over, over_size) = (*q, Some(size));
+            }
         }
     }
     Ok(Ok(best))
+}
+
+/// The highest quality between a fitting `(quality, size)` and a missing one that
+/// should still fit `target`, reading size as exponential in quality.
+fn interpolate((q_fit, s_fit): (u16, u64), (q_miss, s_miss): (u16, u64), target: u64) -> u16 {
+    let (fit, miss, goal) = (
+        s_fit.max(1) as f64,
+        s_miss.max(1) as f64,
+        target.max(1) as f64,
+    );
+    if miss <= fit {
+        return q_fit + (q_miss - q_fit) / 2;
+    }
+    let share = (goal.ln() - fit.ln()) / (miss.ln() - fit.ln());
+    let guess = f64::from(q_fit) + share.clamp(0.0, 1.0) * f64::from(q_miss - q_fit);
+    (guess.floor() as u16).clamp(q_fit + 1, q_miss - 1)
+}
+
+/// `width` consecutive qualities in `low..=high` around `guess`, centred on the step
+/// from `guess` (fits) to `guess + 1` (doesn't).
+fn cluster(low: u16, high: u16, guess: u16, width: usize) -> Vec<u16> {
+    let width = width as u16;
+    if high - low < width {
+        return (low..=high).collect();
+    }
+    let start = guess
+        .saturating_sub((width - 1) / 2)
+        .clamp(low, high + 1 - width);
+    (start..start + width).collect()
+}
+
+/// `width` qualities spread evenly over `low..=high`. While the top is unknown and more
+/// than one encode runs at a time, it is one of them. One at a time, this is bisection.
+fn spread(low: u16, high: u16, top: u16, width: usize) -> Vec<u16> {
+    let width = width as u16;
+    if high - low < width {
+        return (low..=high).collect();
+    }
+    let (mut points, end, inner) = if high == top && width > 1 {
+        (vec![top], high - 1, width - 1)
+    } else {
+        (Vec::new(), high, width)
+    };
+    // Points cut `low - 1 ..= end + 1` into `inner + 1` equal parts.
+    let span = end + 2 - low;
+    points.extend((1..=inner).map(|i| low - 1 + i * span / (inner + 1)));
+    points.sort_unstable();
+    points.dedup();
+    points
+}
+
+/// `encode` for each quality, side by side, results in the same order.
+fn encode_each(
+    qualities: &[u16],
+    encode: &(impl Fn(u8) -> Result<Vec<u8>> + Sync),
+) -> Result<Vec<Vec<u8>>> {
+    let q8 = |q: u16| u8::try_from(q).unwrap_or(u8::MAX);
+    let Some((&first, rest)) = qualities.split_first() else {
+        return Ok(Vec::new());
+    };
+    if rest.is_empty() {
+        return Ok(vec![encode(q8(first))?]);
+    }
+    std::thread::scope(|scope| {
+        let others: Vec<_> = rest
+            .iter()
+            .map(|&q| scope.spawn(move || encode(q8(q))))
+            .collect();
+        let mine = encode(q8(first));
+        let others = others.into_iter().map(|h| {
+            h.join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+        std::iter::once(mine).chain(others).collect()
+    })
 }
 
 /// One 4:2:0 JPEG of packed 8-bit sRGB `rgb`, encoded in-process: zenjpeg's adaptive
@@ -1052,6 +1175,121 @@ mod tests {
         // Everything fits: the top quality.
         let all = best_quality(JPEG_TOP, JPEG_FLOOR, u64::MAX, |q| jpeg(q, None)).unwrap();
         assert_eq!(all.unwrap().len() as u64, size_at(JPEG_TOP));
+    }
+
+    /// Runs `search_quality` over made-up sizes, returning the answer and the rounds and
+    /// encodes it took.
+    fn search(
+        sizes: &(dyn Fn(u8) -> u64 + Sync),
+        target: u64,
+        width: usize,
+    ) -> (std::result::Result<u8, u64>, usize, usize) {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Mutex;
+        let (encodes, rounds) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let result = search_quality(JPEG_TOP, JPEG_FLOOR, target, width, |q| {
+            encodes.fetch_add(1, Ordering::Relaxed);
+            rounds.lock().unwrap().push(std::thread::current().id());
+            // The quality rides along in the first byte; the length is the size.
+            let mut data = vec![q];
+            data.resize(sizes(q) as usize, 0);
+            Ok(data)
+        })
+        .unwrap()
+        .map(|data| data[0]);
+        // Each round runs one encode on the calling thread.
+        let me = std::thread::current().id();
+        let rounds = rounds
+            .into_inner()
+            .unwrap()
+            .iter()
+            .filter(|&&t| t == me)
+            .count();
+        (result, rounds, encodes.into_inner())
+    }
+
+    #[test]
+    fn quality_search_finds_what_bisection_finds_in_fewer_rounds() {
+        // Photo-like: size roughly doubles every 12 qualities, with a little wobble that
+        // never lets it shrink.
+        let photo = |q: u8| -> u64 {
+            let q = f64::from(q);
+            (100.0 * (q / 12.0).exp2() + 37.0 * q + (q * 7.0) % 5.0) as u64
+        };
+        let (low, high) = (photo(JPEG_FLOOR), photo(JPEG_TOP));
+        let (mut worst, mut total, mut targets) = ([0usize; 7], [0usize; 7], 0);
+        for target in (low - 10..high + 10).step_by(7) {
+            let truth = (JPEG_FLOOR..=JPEG_TOP)
+                .rev()
+                .find(|&q| photo(q) <= target)
+                .ok_or(low);
+            for width in 1..=6 {
+                let (found, rounds, _) = search(&photo, target, width);
+                assert_eq!(found, truth, "target {target}, width {width}");
+                worst[width] = worst[width].max(rounds);
+                total[width] += rounds;
+            }
+            targets += 1;
+        }
+        let average = total.map(|t| t as f64 / f64::from(targets));
+        // Plain bisection takes 1 + 6 encodes for this range almost every time. One at a
+        // time, the guesses save about one on average (a missed guess can cost one).
+        // Four at a time (the usual case): the floor, then about two rounds.
+        assert!(average[1] < 6.2, "{average:?}");
+        assert!(worst[1] <= 8, "{worst:?}");
+        assert!(average[4] < 3.3, "{average:?}");
+        assert!(worst[4] <= 4, "{worst:?}");
+    }
+
+    #[test]
+    fn quality_search_stops_early_at_either_end() {
+        let photo = |q: u8| u64::from(q) * 1000;
+        // The floor doesn't fit: one encode, its size back.
+        let (found, rounds, encodes) = search(&photo, 1000, 4);
+        assert_eq!((found, rounds, encodes), (Err(45_000), 1, 1));
+        // Everything fits: the floor, then the top in the next round settles it.
+        let (found, rounds, _) = search(&photo, u64::MAX, 4);
+        assert_eq!((found, rounds), (Ok(JPEG_TOP), 2));
+    }
+
+    #[test]
+    fn quality_search_survives_sizes_that_dip() {
+        // Real encoders can shrink a little at a higher quality; any fitting answer is
+        // fine, but the search must end and return something that fits.
+        let wobbly = |q: u8| 50_000 + u64::from(q) * 100 + u64::from(q % 7) * 450;
+        for target in (54_000..60_000).step_by(37) {
+            for width in 1..=6 {
+                if let (Ok(q), _, _) = search(&wobbly, target, width) {
+                    assert!(wobbly(q) <= target, "q{q} at {target}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quality_rounds_stay_in_range() {
+        for (low, high) in [(46, 92), (46, 50), (80, 81), (60, 60)] {
+            for width in 1..=6 {
+                for points in [
+                    spread(low, high, 92, width),
+                    cluster(low, high, (low + high) / 2, width),
+                    cluster(low, high, low, width),
+                    cluster(low, high, high, width),
+                ] {
+                    assert!(!points.is_empty());
+                    assert!(points.len() <= width);
+                    assert!(
+                        points.iter().all(|q| (low..=high).contains(q)),
+                        "{points:?}"
+                    );
+                    assert!(points.windows(2).all(|w| w[0] < w[1]), "{points:?}");
+                }
+            }
+        }
+        // While the top is unknown, a parallel round includes it.
+        assert!(spread(46, 92, 92, 4).contains(&92));
+        // One at a time: plain bisection's midpoint.
+        assert_eq!(spread(46, 92, 92, 1), vec![45 + (93 - 45) / 2]);
     }
 
     #[test]
