@@ -90,6 +90,11 @@ Ctrl+V. The paste should be held and the quick bar should show the app's logo an
 - [ ] Restart installs it silently and reopens Kompacter, which shows "What's new" once.
 - [ ] `%TEMP%\Kompacter-update` is gone after the new version starts.
 - [ ] Turning off Settings → General → "Install updates" stops it.
+- [ ] Use tags such as `v0.1.9-beta.1` and `v0.1.9-beta.2` for betas. Install the
+      first beta with "Use pre-release versions" on and check that it offers the
+      second. With the setting off, the app only offers stable releases.
+- [ ] When `v0.1.9` is published as stable, check that the beta offers it as an update
+      with "Use pre-release versions" on or off.
 
 ## Uninstall
 

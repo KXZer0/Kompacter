@@ -29,10 +29,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use semver::Version;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// This build's version ("0.0.7"), or `None` for builds made outside the release workflow.
+/// This build's version, including a prerelease suffix, or `None` for development builds.
 pub const VERSION: Option<&str> = option_env!("KOMPACTER_VERSION");
 
 const RELEASES: &str = "https://api.github.com/repos/KXZer0/Kompacter/releases?per_page=20";
@@ -130,21 +131,18 @@ fn replaceable_bundle() -> Option<PathBuf> {
     Some(bundle)
 }
 
-/// "v0.0.7-test" (or "v.0.0.7-test") → (0, 0, 7). Anything after a dash is ignored.
-fn parse(v: &str) -> Option<(u64, u64, u64)> {
-    let core = v.trim().trim_start_matches(['v', '.']).split('-').next()?;
-    let mut n = core.split('.').map(|p| p.parse::<u64>().ok());
-    Some((
-        n.next()??,
-        n.next().flatten().unwrap_or(0),
-        n.next().flatten().unwrap_or(0),
-    ))
+/// Old `-Kompacter-App` tags used the GitHub flag to distinguish prereleases and
+/// shipped with a numeric version. New tags use SemVer, including their suffixes.
+fn parse(v: &str) -> Option<Version> {
+    let v = v.trim().trim_start_matches(['v', '.']);
+    let v = v.split_once("-Kompacter-App").map_or(v, |(base, _)| base);
+    Version::parse(v).ok()
 }
 
 /// True when `candidate` is a newer version than `current`.
 pub fn newer(candidate: &str, current: &str) -> bool {
     match (parse(candidate), parse(current)) {
-        (Some(a), Some(b)) => a > b,
+        (Some(a), Some(b)) => a.cmp_precedence(&b).is_gt(),
         _ => false,
     }
 }
@@ -294,13 +292,20 @@ fn newest(list: &Value, want: Wanted, prereleases: bool) -> Option<(String, Asse
     list.as_array()?
         .iter()
         .filter(|r| r["draft"].as_bool() != Some(true))
-        .filter(|r| prereleases || r["prerelease"].as_bool() != Some(true))
         .filter_map(|r| {
-            let tag = r["tag_name"].as_str()?;
-            Some((parse(tag)?, tag.to_string(), assets(r, want)?))
+            let version = parse(r["tag_name"].as_str()?)?;
+            let stable = version.pre.is_empty() && r["prerelease"].as_bool() != Some(true);
+            if prereleases || stable {
+                Some((version, stable, assets(r, want)?))
+            } else {
+                None
+            }
         })
-        .max_by_key(|(v, _, _)| *v)
-        .map(|(_, tag, a)| (tag, a))
+        // A legacy prerelease and its stable release can carry the same version.
+        .max_by(|(a, a_stable, _), (b, b_stable, _)| {
+            a.cmp_precedence(b).then_with(|| a_stable.cmp(b_stable))
+        })
+        .map(|(version, _, asset)| (version.to_string(), asset))
 }
 
 /// Check for a newer release and, where Kompacter installs updates itself, download it
@@ -337,14 +342,12 @@ pub fn check(
                 .then(|| newest(&list, page_only, prereleases).map(|f| (f, page_only)))
                 .flatten()
         });
-    let Some(((tag, asset), want)) = found else {
+    let Some(((version, asset), want)) = found else {
         return Ok(None);
     };
-    if !newer(&tag, current) {
+    if !newer(&version, current) {
         return Ok(None);
     }
-    let (a, b, c) = parse(&tag).unwrap_or_default();
-    let version = format!("{a}.{b}.{c}");
     if !want.download {
         return Ok(Some(Ready {
             version,
@@ -625,7 +628,7 @@ mod tests {
                 let want = wanted(std::env::consts::OS, std::env::consts::ARCH, true)
                     .expect("no builds are published for this system");
                 let list: Value = serde_json::from_slice(&releases_for_test()).unwrap();
-                let Some((tag, asset)) = newest(&list, want, true) else {
+                let Some((version, asset)) = newest(&list, want, true) else {
                     // Nothing published for this system yet (drafts don't count): the
                     // freshly built files are still checked in the release workflow.
                     assert!(
@@ -635,7 +638,7 @@ mod tests {
                     println!("skipped: no published release has this system's file yet");
                     return;
                 };
-                println!("newest release: {tag}, file {}", asset.name);
+                println!("newest release: {version}, file {}", asset.name);
                 fetch(&asset, &dir.path().join("download"), &|_| {}).expect("download")
             }
         };
@@ -770,6 +773,12 @@ mod tests {
         assert!(!newer("v0.0.6", "0.0.7"));
         assert!(!newer("nightly", "0.0.7"));
         assert!(newer("v.0.0.8-Kompacter-App", "0.0.7"));
+        assert!(newer("v0.1.8", "0.1.7"));
+        assert!(!newer("v0.1.7", "0.1.7"));
+        assert!(newer("v0.1.9-beta.10", "0.1.9-beta.2"));
+        assert!(newer("v0.1.9", "0.1.9-beta.10"));
+        assert!(!newer("v0.1.9-beta.10", "0.1.9"));
+        assert!(!newer("v0.1.9+build.2", "0.1.9+build.1"));
     }
 
     #[test]
@@ -788,18 +797,42 @@ mod tests {
             {"tag_name": "v0.1.0", "draft": false, "assets": []},
             rel("v0.0.7-App", false),
         ]);
-        assert_eq!(newest(&list, WINDOWS, true).unwrap().0, "v0.0.8-App");
+        assert_eq!(newest(&list, WINDOWS, true).unwrap().0, "0.0.8-App");
         // Stable only: the pre-releases are skipped.
         assert!(newest(&list, WINDOWS, false).is_none());
     }
 
     #[test]
     fn pre_releases_only_when_asked() {
-        let mut beta = full_release("0.3.0");
+        let mut beta = full_release("0.3.0-beta.1");
         beta["prerelease"] = true.into();
-        let list = serde_json::json!([beta, full_release("0.2.0")]);
-        assert_eq!(newest(&list, WINDOWS, false).unwrap().0, "v0.2.0");
-        assert_eq!(newest(&list, WINDOWS, true).unwrap().0, "v0.3.0");
+        // The suffix also protects stable users if the GitHub prerelease flag is missing.
+        let newer_beta = full_release("0.3.0-beta.2");
+        let mut list = serde_json::json!([beta, full_release("0.2.0"), newer_beta]);
+        assert_eq!(newest(&list, WINDOWS, false).unwrap().0, "0.2.0");
+        assert_eq!(newest(&list, WINDOWS, true).unwrap().0, "0.3.0-beta.2");
+
+        list.as_array_mut().unwrap().push(full_release("0.3.0"));
+        for prereleases in [false, true] {
+            assert_eq!(newest(&list, WINDOWS, prereleases).unwrap().0, "0.3.0");
+        }
+    }
+
+    #[test]
+    fn legacy_releases_use_the_github_prerelease_flag() {
+        let stable = full_release("0.3.0-Kompacter-App");
+        let mut beta = full_release("0.3.0-Kompacter-App-PR1");
+        beta["prerelease"] = true.into();
+        let list = serde_json::json!([stable, beta.clone()]);
+        for prereleases in [false, true] {
+            let (version, asset) = newest(&list, WINDOWS, prereleases).unwrap();
+            assert_eq!(version, "0.3.0");
+            assert!(asset.page.ends_with("v0.3.0-Kompacter-App"));
+        }
+
+        let list = serde_json::json!([beta, full_release("0.2.0-Kompacter-App")]);
+        assert_eq!(newest(&list, WINDOWS, false).unwrap().0, "0.2.0");
+        assert_eq!(newest(&list, WINDOWS, true).unwrap().0, "0.3.0");
     }
 
     #[test]
@@ -901,7 +934,7 @@ mod tests {
         }
         // And a new release beats it.
         let list = serde_json::json!([old, full_release("0.2.0")]);
-        assert_eq!(newest(&list, WINDOWS, true).unwrap().0, "v0.2.0");
+        assert_eq!(newest(&list, WINDOWS, true).unwrap().0, "0.2.0");
     }
 
     #[test]
@@ -913,8 +946,8 @@ mod tests {
             .retain(|a| a["name"].as_str().unwrap().contains("-setup.exe"));
         let list = serde_json::json!([windows_only, full_release("0.2.0")]);
         let mac = wanted("macos", "aarch64", false).unwrap();
-        assert_eq!(newest(&list, mac, true).unwrap().0, "v0.2.0");
-        assert_eq!(newest(&list, WINDOWS, true).unwrap().0, "v0.3.0");
+        assert_eq!(newest(&list, mac, true).unwrap().0, "0.2.0");
+        assert_eq!(newest(&list, WINDOWS, true).unwrap().0, "0.3.0");
     }
 
     #[test]
