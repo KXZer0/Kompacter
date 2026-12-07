@@ -21,6 +21,9 @@ pub struct Settings {
     pub style: String,
     /// "match" | "light" | "ash" | "dark" | "onyx" (Discord style)
     pub discord_theme: String,
+    /// The mascot's color, which the app's accent follows: an id from `mascot::MASCOTS`
+    /// ("blue" is the original look).
+    pub mascot: String,
     pub gpu: bool,
     /// Windows: draw the window on the GPU (Skia on Direct3D 12) instead of the CPU.
     /// Off unless switched on (`None` from before this was a plain choice is off too).
@@ -108,6 +111,7 @@ impl Default for Settings {
             theme: "system".into(),
             style: "kompacter".into(),
             discord_theme: "match".into(),
+            mascot: "blue".into(),
             gpu: true,
             gpu_drawing: None,
             output: "app".into(),
@@ -226,6 +230,23 @@ mod tests {
         let saved = serde_json::to_vec(&settings).unwrap();
         let (reloaded, _) = parse(&saved).unwrap();
         assert_eq!(reloaded.tray_spot, settings.tray_spot);
+    }
+
+    #[test]
+    fn mascot_color_defaults_to_blue_and_round_trips() {
+        // A file from before the choice existed keeps the original look.
+        let (old, _) = parse(br#"{"style":"discord","compressionPreference":"balanced"}"#).unwrap();
+        assert_eq!(old.mascot, "blue");
+        assert_eq!(old.style, "discord");
+
+        let settings = Settings {
+            mascot: "pink".into(),
+            ..Settings::default()
+        };
+        let saved = serde_json::to_vec(&settings).unwrap();
+        assert!(String::from_utf8_lossy(&saved).contains(r#""mascot":"pink""#));
+        let (reloaded, _) = parse(&saved).unwrap();
+        assert_eq!(reloaded.mascot, "pink");
     }
 
     #[test]

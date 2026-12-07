@@ -177,14 +177,31 @@ export component Blob inherits Rectangle {
         transform-origin: { x: self.width / 2, y: self.height };
         transform-scale-x: root.hx;
         transform-scale-y: root.hy;
-        Image {
+        property <angle> turn: (Fx.rich ? root.ambient-turn * 360deg : 0deg) - root.wobble * 5deg;
+        if !Theme.tinted: Image {
             width: parent.width;
             height: parent.height;
             source: Theme.style == 1
                 ? (Theme.is-dark ? @image-url("blob-discord-dark.png") : @image-url("blob-discord-light.png"))
                 : (Theme.is-dark ? @image-url("blob-dark.png") : @image-url("blob-light.png"));
             image-fit: fill;
-            transform-rotation: (Fx.rich ? root.ambient-turn * 360deg : 0deg) - root.wobble * 5deg;
+            transform-rotation: body.turn;
+        }
+        // A chosen color: the shape in that color, then its untinted light and shade.
+        if Theme.tinted: Image {
+            width: parent.width;
+            height: parent.height;
+            source: @image-url("blob-mask.png");
+            colorize: Theme.body;
+            image-fit: fill;
+            transform-rotation: body.turn;
+        }
+        if Theme.tinted: Image {
+            width: parent.width;
+            height: parent.height;
+            source: @image-url("blob-tone.png");
+            image-fit: fill;
+            transform-rotation: body.turn;
         }
         Image {
             width: parent.width;

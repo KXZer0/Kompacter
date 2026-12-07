@@ -17,6 +17,10 @@ export global Prefs {
     in property <int> style-index;
     in property <int> theme-index;
     in property <[string]> theme-options: ["System", "Light", "Dark"];
+    /// Mascot colors (src/app/mascot.rs): name and swatch of each, and the chosen one.
+    in property <[string]> mascot-names: ["Classic"];
+    in property <[color]> mascot-colors: [#9cc4ff];
+    in property <int> mascot-index;
     in property <int> output-index;
     in property <string> output-dir;
     in property <bool> gpu;
@@ -73,6 +77,7 @@ export global Prefs {
 
     callback set-style(int);
     callback set-theme(int);
+    callback set-mascot(int);
     callback set-output(int);
     callback choose-folder();
     callback open-outputs();
@@ -193,6 +198,40 @@ component GroupTitle inherits Text {
     font-size: 12px;
     font-weight: 600;
     color: Theme.label-2;
+}
+
+/// One mascot color: a round swatch, ringed when chosen.
+component Swatch inherits Rectangle {
+    in property <color> tint;
+    in property <string> name;
+    in property <bool> on;
+    callback picked;
+    width: 28px;
+    height: 28px;
+    border-radius: self.width / 2;
+    border-width: 2px;
+    border-color: root.on ? Theme.accent : transparent;
+    animate border-color { duration: 160ms; }
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-checked: root.on;
+    accessible-action-default => { root.picked(); }
+    Rectangle {
+        property <length> inset: root.on ? 4px : ta.has-hover ? 1px : 2px;
+        animate inset { duration: 200ms; easing: ease-out-back; }
+        x: self.inset;
+        y: self.inset;
+        width: root.width - 2 * self.inset;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.tint;
+        border-width: 1px;
+        border-color: #0000001a;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
 }
 
 component Check inherits Rectangle {
@@ -438,6 +477,20 @@ export component SettingsView inherits Rectangle {
                 options: Prefs.theme-options;
                 index: Prefs.theme-index;
                 picked(i) => { Prefs.set-theme(i); }
+            }
+
+            GroupTitle { text: "MASCOT COLOR · " + Prefs.mascot-names[Prefs.mascot-index].to-uppercase(); }
+            Group {
+                HorizontalLayout {
+                    padding: 10px;
+                    alignment: space-between;
+                    for c[i] in Prefs.mascot-colors: Swatch {
+                        tint: c;
+                        name: Prefs.mascot-names[i];
+                        on: i == Prefs.mascot-index;
+                        picked => { Prefs.set-mascot(i); }
+                    }
+                }
             }
 
             GroupTitle { text: "SAVE TO"; }
