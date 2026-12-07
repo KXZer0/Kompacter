@@ -97,6 +97,23 @@ impl Encoder {
         a
     }
 
+    /// Input options that decode the source on this GPU, ahead of the encoder. Frames come
+    /// back to system memory, so every filter (and so the picture) is unchanged; hardware
+    /// decoders give the same pixels as ffmpeg's own. When ffmpeg has no GPU decoder for a
+    /// codec it decodes on the CPU by itself; when the GPU refuses outright, the video job
+    /// retries without these.
+    ///
+    /// NVIDIA only (CUDA/NVDEC), measured on an RTX 4070 SUPER: a 4K60 10-bit HEVC clip to
+    /// 720p took 5.1 s instead of 10.2 s, a 1080p60 H.264 one 4.3 s instead of 5.3 s. The
+    /// generic D3D11 decoder AMD and Intel would use was slower than the CPU at 4K on that
+    /// card (12.6 s, copying frames back), so it stays off until it's measured on theirs.
+    pub(crate) fn decode_args(self) -> &'static [&'static str] {
+        match self {
+            Encoder::Nvenc => &["-hwaccel", "cuda"],
+            _ => &[],
+        }
+    }
+
     /// Extra quality options for `codec`, on top of `rate_args`. NVENC: spatial AQ (more
     /// bits for flat areas, where blocks show first) and a 20-frame lookahead (bits go
     /// where they're needed, scene cuts get a keyframe), plus temporal AQ on H.264/H.265
@@ -184,6 +201,14 @@ mod tests {
         let i = a.iter().position(|x| x == "-maxrate").unwrap();
         assert_eq!(a[i + 1], "3000k");
         assert!(a.contains(&"2000k".to_string()));
+    }
+
+    #[test]
+    fn gpu_decoding_only_where_measured() {
+        assert_eq!(Encoder::Nvenc.decode_args(), ["-hwaccel", "cuda"]);
+        for other in [Encoder::Qsv, Encoder::Amf, Encoder::VideoToolbox] {
+            assert!(other.decode_args().is_empty(), "{other:?}");
+        }
     }
 
     #[test]

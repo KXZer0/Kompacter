@@ -88,7 +88,7 @@ Not doing: intercepting drag-and-drop into Discord, hooking its upload dialog, o
 ## Engine to-do
 
 - [x] GPU encoders (NVENC / AMF / QSV / VideoToolbox) with detection and CPU fallback
-- [ ] Verify GPU encodes on real NVIDIA / AMD / Intel hardware
+- [ ] Verify GPU encodes on real NVIDIA / AMD / Intel hardware (NVIDIA: done on an RTX 4070 SUPER; AMD, Intel and older NVIDIA cards left)
 - [ ] Exact keep-quality estimate from packet sizes
 - [x] EXIF orientation for photos
 - [x] Split folders/long videos into parts when they can't fit

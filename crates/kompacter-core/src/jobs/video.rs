@@ -440,19 +440,26 @@ impl Job<'_, '_> {
     fn run_hw(&self, enc: Encoder, mut plan: VideoPlan, progress: Progress) -> Result<()> {
         plan.video_kbps = (plan.video_kbps as f64 * HW_HEADROOM) as u32;
         let mut extras = enc.quality_args(self.ctx.codec);
+        let mut decode = enc.decode_args();
         let mut last = 0;
         for attempt in 0..2 {
             let from = if attempt == 0 { 0.0 } else { 0.5 };
             {
                 let mut p = scaled(&mut *progress, from * VERIFY_START, VERIFY_START);
-                match self.hw_pass(enc, extras, &plan, &mut p) {
-                    // An older card or driver that refuses AQ or lookahead: the same encode
-                    // without them, still on the GPU (see `gpu::works` for why).
-                    Err(err @ Error::Ffmpeg(_)) if !extras.is_empty() && can_retry(&err) => {
-                        extras = &[];
-                        self.hw_pass(enc, extras, &plan, &mut p)?;
+                loop {
+                    match self.hw_pass(enc, decode, extras, &plan, &mut p) {
+                        // The GPU refused to decode (driver, out of video memory): decode on
+                        // the CPU as before, still encoding on the GPU.
+                        Err(err @ Error::Ffmpeg(_)) if !decode.is_empty() && can_retry(&err) => {
+                            decode = &[];
+                        }
+                        // An older card or driver that refuses AQ or lookahead: the same
+                        // encode without them, still on the GPU (see `gpu::works` for why).
+                        Err(err @ Error::Ffmpeg(_)) if !extras.is_empty() && can_retry(&err) => {
+                            extras = &[];
+                        }
+                        result => break result?,
                     }
-                    result => result?,
                 }
             }
             match self.check(&mut plan, progress)? {
@@ -466,10 +473,12 @@ impl Job<'_, '_> {
         Err(self.too_big(last))
     }
 
-    /// One GPU encode at the plan's bitrate, plus `extras` (`Encoder::quality_args`).
+    /// One GPU encode at the plan's bitrate, decoding with `decode`
+    /// (`Encoder::decode_args`) and adding `extras` (`Encoder::quality_args`).
     fn hw_pass(
         &self,
         enc: Encoder,
+        decode: &[&str],
         extras: &[&str],
         plan: &VideoPlan,
         progress: Progress,
@@ -477,7 +486,7 @@ impl Job<'_, '_> {
         let name = enc
             .ffmpeg_name(self.ctx.codec)
             .ok_or_else(|| Error::Unsupported("no GPU encoder for this codec".into()))?;
-        let mut a = self.head();
+        let mut a = self.head(decode);
         a.extend(args(["-c:v", name, "-pix_fmt", enc.pix_fmt()]));
         a.extend(args(enc.rate_args(plan.video_kbps)));
         a.extend(args(extras));
@@ -496,7 +505,7 @@ impl Job<'_, '_> {
         let mut last = 0;
         for attempt in 0..2 {
             let pass = |n: &str, plan: &VideoPlan| {
-                let mut a = self.head();
+                let mut a = self.head(&[]);
                 a.extend(args([
                     "-c:v",
                     "libx264",
@@ -568,7 +577,7 @@ impl Job<'_, '_> {
             2
         };
         for attempt in 0..tries {
-            let mut a = self.head();
+            let mut a = self.head(&[]);
             let kbps = plan.video_kbps;
             match codec {
                 VideoCodec::Av1 => {
@@ -629,16 +638,18 @@ impl Job<'_, '_> {
         Err(self.too_big(last))
     }
 
-    /// Input, trim and the video stream + filters.
-    fn head(&self) -> Vec<OsString> {
+    /// Input (decoded with the `decode` input options, if any), trim and the video
+    /// stream + filters.
+    fn head(&self, decode: &[&str]) -> Vec<OsString> {
         // Decoder, filter, and encoder workers run simultaneously. Bound the first
         // two pools independently so large frames don't pile up on many-core PCs.
-        let mut a = args([
+        let mut a = args(decode.iter().copied());
+        a.extend(args([
             "-threads:v",
             &self.decode_threads,
             "-filter_threads",
             &self.filter_threads,
-        ]);
+        ]));
         a.extend(input_args(&self.info.path, self.trim));
         a.extend(args(["-map", "0:V:0"]));
         if self.trim.is_some() {

@@ -92,7 +92,7 @@
 | `probe` | ffprobe → `MediaInfo` (kind, duration, streams, alpha). Skips album art. Video: pixel format, HDR (PQ / HLG transfer), rotation, and its own bitrate (the stream's, or the file's minus the audio for MKV/WebM). |
 | `plan` | **Pure math**, no ffmpeg: target bitrate, resolution ladder, quality badge, trim estimates, mono under 64 kbps, audio bitrate next to a copied video. Safe to call on every UI frame. |
 | `ffmpeg` | Spawns ffmpeg with `-progress pipe:1`, turns it into 0..1 progress, supports cancel. |
-| `gpu` | Finds hardware encoders (H.264, H.265, AV1 on NVENC, AMF, Quick Sync, VideoToolbox) that really work, with a tiny test encode. Cached per codec. NVENC also gets spatial AQ + 20-frame lookahead (+ temporal AQ on H.264/H.265); the test encode leaves them out, and an encode that's refused with them retries once without, so older cards stay on the GPU. |
+| `gpu` | Finds hardware encoders (H.264, H.265, AV1 on NVENC, AMF, Quick Sync, VideoToolbox) that really work, with a tiny test encode. Cached per codec. NVENC also gets spatial AQ + 20-frame lookahead (+ temporal AQ on H.264/H.265); the test encode leaves them out, and an encode that's refused with them retries once without, so older cards stay on the GPU. NVENC jobs decode on the GPU too (CUDA, frames back to system memory, so the filters and the result are unchanged), falling back to CPU decoding if the GPU refuses. |
 | `hdr` | HDR → SDR: `zscale` + `tonemap` (Hable) to BT.709, run after scaling, output tagged BT.709. Whether ffmpeg has the filters is asked once (`-filters`) and cached; without them, or when a file's tags make zscale refuse, the picture is encoded as before. |
 | `formats` | User-chosen output formats: video codec (H.264 most compatible, H.265 smaller, AV1 smallest), audio (Auto/MP3/Opus), images (Auto lossless-first/JPEG/WebP), archives (Zip/7z). The planner judges quality per codec. |
 | `jobs::video` | Keeps compatible MP4 within the cap, then tries remuxing or copying compatible streams before encoding. Decodes and measures candidates before publication. Uses two-pass x264, x265 or SVT-AV1 for software encoding, with measured size retries and same-codec fallback when hardware encoding fails. |
@@ -120,8 +120,9 @@ Public API: `Engine::probe`, `Engine::estimate` (live numbers), `Engine::compres
 
 ## Known gaps
 
-- GPU paths are untested on real hardware so far (CI and the dev box have no GPU); the CPU fallback is tested.
-  That includes NVENC's AQ and lookahead options and the retry without them on cards that refuse them.
+- NVENC is tested on one real card (RTX 4070 SUPER): H.264, H.265 and AV1 with AQ and lookahead, and CUDA
+  decoding with its CPU fallback. AMD (AMF), Intel (Quick Sync) and the retry without AQ/lookahead on older
+  NVIDIA cards are still untested on real hardware (CI has no GPU); the CPU fallback is tested.
 - HDR files that tag only the transfer curve (no primaries / matrix) aren't tone-mapped: zscale refuses them, so they're encoded as before.
 - A single non-media file bigger than the limit (a huge installer) can't be split into parts that open on their own.
 - Keep-quality trim size is a linear estimate; exact packet-sum estimate planned.
