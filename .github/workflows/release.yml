@@ -14,6 +14,7 @@ name: Release
 # The build jobs only upload artifacts; on tags the `publish` job collects them all into
 # one DRAFT GitHub Release (so parallel jobs never race on it): check it, then press
 # Publish. Manual runs keep the artifacts only.
+# Use v0.1.9-beta.1 for a beta and v0.1.9 for the stable release.
 on:
   push:
     tags: ["v*"]
@@ -31,16 +32,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      # The version comes from the tag: v0.0.3-test -> 0.0.3. Stamped into the app (so it
-      # can tell when a newer release is out) and the installer. Manual runs: 0.0.0, and
-      # the app is built without a version, so it never updates itself.
-      - name: Version
-        shell: pwsh
+      # The app needs the full version for update checks. Installer metadata uses the
+      # three numeric components. Manual runs stamp only the installer with 0.0.0.
+      - &release-version
+        name: Version
+        shell: bash
         run: |
-          $v = "0.0.0"
-          if ("${{ github.ref }}".StartsWith("refs/tags/v")) { $v = "${{ github.ref_name }}".TrimStart("v", ".").Split("-")[0] }
-          "VERSION=$v" >> $env:GITHUB_ENV
-          if ($v -ne "0.0.0") { "KOMPACTER_VERSION=$v" >> $env:GITHUB_ENV }
+          package_version=0.0.0
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            app_version=${GITHUB_REF_NAME#v}
+            app_version=${app_version#.}
+            app_version=${app_version%%-Kompacter-App*}
+            package_version=${app_version%%[-+]*}
+            if [[ "$package_version" != 0.0.0 ]]; then
+              echo "KOMPACTER_VERSION=$app_version" >> "$GITHUB_ENV"
+            fi
+          fi
+          echo "VERSION=$package_version" >> "$GITHUB_ENV"
+          echo "KOMPACTER_PACKAGE_VERSION=$package_version" >> "$GITHUB_ENV"
 
       - name: Build Kompacter
         run: cargo build --locked --release -p kompacter
@@ -139,17 +148,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      # Same rule as the Windows job: v0.0.3-test -> 0.0.3; manual runs are 0.0.0 and the
-      # app is built without a version, so it never updates itself.
-      - name: Version
-        run: |
-          v=0.0.0
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            v=$(printf '%s' "$GITHUB_REF_NAME" | sed 's/^[v.]*//; s/-.*//')
-          fi
-          echo "VERSION=$v" >> "$GITHUB_ENV"
-          echo "KOMPACTER_PACKAGE_VERSION=$v" >> "$GITHUB_ENV"
-          if [[ "$v" != 0.0.0 ]]; then echo "KOMPACTER_VERSION=$v" >> "$GITHUB_ENV"; fi
+      - *release-version
 
       - name: Install build tools
         run: |
@@ -266,6 +265,9 @@ jobs:
             brew: brew
     runs-on: macos-latest
     timeout-minutes: 90
+    env:
+      KOMPACTER_MAC_TARGET: ${{ matrix.target }}
+      KOMPACTER_BREW: ${{ matrix.brew }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -275,17 +277,7 @@ jobs:
         with:
           key: ${{ matrix.arch }}
 
-      - name: Version
-        run: |
-          v=0.0.0
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            v=$(printf '%s' "$GITHUB_REF_NAME" | sed 's/^[v.]*//; s/-.*//')
-          fi
-          echo "VERSION=$v" >> "$GITHUB_ENV"
-          echo "KOMPACTER_PACKAGE_VERSION=$v" >> "$GITHUB_ENV"
-          if [[ "$v" != 0.0.0 ]]; then echo "KOMPACTER_VERSION=$v" >> "$GITHUB_ENV"; fi
-          echo "KOMPACTER_MAC_TARGET=${{ matrix.target }}" >> "$GITHUB_ENV"
-          echo "KOMPACTER_BREW=${{ matrix.brew }}" >> "$GITHUB_ENV"
+      - *release-version
 
       - name: Install ffmpeg
         env:
