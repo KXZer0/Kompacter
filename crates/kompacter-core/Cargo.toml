@@ -18,7 +18,7 @@ flate2 = "1"
 png = "0.18"
 crc32fast = "1"
 # Shrinking pictures inside PDFs (no extras).
-lopdf = { version = "0.47", default-features = false }
+lopdf = { version = "0.48", default-features = false }
 # 7z archives (LZMA2), for the "7z" archive format. Compression only.
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "util"] }
 # GIFs: gifski (AGPL-3.0-or-later) with libimagequant palettes (GPL-3.0-or-later). The
@@ -44,4 +44,4 @@ libc = "0.2"
 cmake = "0.1"
 
 [dev-dependencies]
-lopdf = { version = "0.47", default-features = false }
+lopdf = { version = "0.48", default-features = false }
