@@ -210,7 +210,8 @@ component Swatch inherits Rectangle {
     height: 28px;
     border-radius: self.width / 2;
     border-width: 2px;
-    border-color: root.on ? Theme.accent : transparent;
+    // Text's accent: readable on the card even where a dark mascot's button color isn't.
+    border-color: root.on ? Theme.accent-text : transparent;
     animate border-color { duration: 160ms; }
     accessible-role: button;
     accessible-label: root.name;

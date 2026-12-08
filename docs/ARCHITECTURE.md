@@ -25,6 +25,10 @@
   Linux and macOS use FemtoVG/OpenGL. The macOS app uses an opaque frame.
 - The blob body, its gloss and the press heads use pre-drawn images
   (`tools/art.py` makes `frontend/*.png`).
+- Mascot colors (`src/app/mascot.rs`): Kompacter's blue and Discord's blurple blobs are
+  pre-drawn, and each style shows its own unless another is picked. The other colors share
+  one mask and one tone image, loaded only while a tinted blob shows. The accents and the
+  press's effects follow the mascot; with the style's own, the style keeps its own accents.
 - UI files: `frontend/app.slint` (window, screens), `frontend/settings.slint` (Settings screen and the
   `Prefs` global it reads and calls), `frontend/stage.slint` (blob, press, and `Squeeze`, the
   compressing stage), `frontend/theme.slint`

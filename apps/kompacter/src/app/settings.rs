@@ -21,8 +21,8 @@ pub struct Settings {
     pub style: String,
     /// "match" | "light" | "ash" | "dark" | "onyx" (Discord style)
     pub discord_theme: String,
-    /// The mascot's color, which the app's accent follows: an id from `mascot::MASCOTS`
-    /// ("blue" is the original look).
+    /// The mascot's color, which the app's accent follows: an id from `mascot::MASCOTS`,
+    /// or "" for the style's own (Classic blue, or Discord's blurple in Discord style).
     pub mascot: String,
     pub gpu: bool,
     /// Windows: draw the window on the GPU (Skia on Direct3D 12) instead of the CPU.
@@ -111,7 +111,7 @@ impl Default for Settings {
             theme: "system".into(),
             style: "kompacter".into(),
             discord_theme: "match".into(),
-            mascot: "blue".into(),
+            mascot: String::new(),
             gpu: true,
             gpu_drawing: None,
             output: "app".into(),
@@ -233,10 +233,10 @@ mod tests {
     }
 
     #[test]
-    fn mascot_color_defaults_to_blue_and_round_trips() {
-        // A file from before the choice existed keeps the original look.
+    fn mascot_color_defaults_to_the_style_s_own_and_round_trips() {
+        // A file from before the choice existed keeps each style's own blob.
         let (old, _) = parse(br#"{"style":"discord","compressionPreference":"balanced"}"#).unwrap();
-        assert_eq!(old.mascot, "blue");
+        assert_eq!(old.mascot, "");
         assert_eq!(old.style, "discord");
 
         let settings = Settings {
