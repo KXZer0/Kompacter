@@ -187,17 +187,18 @@ export component Blob inherits Rectangle {
         transform-scale-x: root.hx;
         transform-scale-y: root.hy;
         property <angle> turn: (Fx.rich ? root.ambient-turn * 360deg : 0deg) - root.wobble * 5deg;
-        if !Theme.tinted: Image {
+        if Theme.mascot-look != 2: Image {
             width: parent.width;
             height: parent.height;
-            source: Theme.style == 1
+            source: Theme.mascot-look == 1
                 ? (Theme.is-dark ? @image-url("blob-discord-dark.png") : @image-url("blob-discord-light.png"))
                 : (Theme.is-dark ? @image-url("blob-dark.png") : @image-url("blob-light.png"));
             image-fit: fill;
             transform-rotation: body.turn;
         }
-        // A chosen color: the shape in that color, then its untinted light and shade.
-        if Theme.tinted: Image {
+        // Any other color: the shape in that color, then its untinted light and shade. Every
+        // color shares these two images, made only while a tinted blob shows.
+        if Theme.mascot-look == 2: Image {
             width: parent.width;
             height: parent.height;
             source: @image-url("blob-mask.png");
@@ -205,7 +206,7 @@ export component Blob inherits Rectangle {
             image-fit: fill;
             transform-rotation: body.turn;
         }
-        if Theme.tinted: Image {
+        if Theme.mascot-look == 2: Image {
             width: parent.width;
             height: parent.height;
             source: @image-url("blob-tone.png");
@@ -424,7 +425,7 @@ component Burst inherits Rectangle {
         height: parent.height;
         viewbox-width: parent.width / 1px;
         viewbox-height: parent.height / 1px;
-        stroke: #7896d2;
+        stroke: Theme.streak;
         stroke-width: 1.8px;
         stroke-line-cap: round;
         opacity: root.fade;
@@ -445,7 +446,7 @@ component Burst inherits Rectangle {
         border-radius: self.r * 1px;
         background: #ffffffd2;
         border-width: 1px;
-        border-color: #c4d2ec;
+        border-color: Theme.puff;
         opacity: Math.pow(root.fade, 1.5);
     }
 }

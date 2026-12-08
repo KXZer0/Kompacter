@@ -1,17 +1,30 @@
 //! The mascot's color, and the app colors that follow it.
 //!
-//! "blue" ("Classic") is the original look: the blob keeps its pre-drawn images and the
-//! theme its own accents (blue in Kompacter style, blurple in Discord style). Any other
-//! color tints
-//! the blob at run time (frontend/blob-mask.png colorized, frontend/blob-tone.png over it;
-//! see tools/art.py) and replaces the accent in both styles.
+//! Each style has its own mascot, pre-drawn: Kompacter's blue ("Classic") and Discord's
+//! blurple (frontend/blob-*.png). With its own mascot a style keeps its hand-picked accents;
+//! any other choice brings its accents along. The other colors tint the blob at run time:
+//! frontend/blob-mask.png colorized, with frontend/blob-tone.png over it (see tools/art.py).
+//! Every tint shares those two images, and they are loaded only while a tinted blob shows,
+//! so a color costs nothing but its row below.
 
 use slint::Color;
+
+/// How the blob is drawn: `Theme.mascot-look` in frontend/theme.slint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// Kompacter's pre-drawn blue blob.
+    Kompacter = 0,
+    /// Discord's pre-drawn blurple blob.
+    Discord = 1,
+    /// The shared mask and tone images, the mask in the body color.
+    Tinted = 2,
+}
 
 pub struct Mascot {
     /// Saved in settings.json; never rename one.
     pub id: &'static str,
     pub name: &'static str,
+    pub look: Look,
     /// Body color in light and dark themes (the middle of its gradient).
     pub body: u32,
     pub body_dark: u32,
@@ -23,11 +36,16 @@ pub struct Mascot {
     pub text_dark: u32,
 }
 
-/// The choices, in the order Settings shows them. The first is the default.
+/// Kompacter style's own mascot, and Discord style's.
+pub const CLASSIC: usize = 0;
+pub const DISCORD: usize = 1;
+
+/// The choices, in the order Settings shows them.
 pub const MASCOTS: [Mascot; 9] = [
     Mascot {
         id: "blue",
         name: "Classic",
+        look: Look::Kompacter,
         body: 0x9cc4ff,
         body_dark: 0x7aa9ff,
         accent: 0x0071e3,
@@ -35,9 +53,22 @@ pub const MASCOTS: [Mascot; 9] = [
         text: 0x0066cc,
         text_dark: 0x4da3ff,
     },
+    // Discord style's own colors (frontend/theme.slint), its blob from tools/art.py.
+    Mascot {
+        id: "discord",
+        name: "Discord",
+        look: Look::Discord,
+        body: 0x9aa4ff,
+        body_dark: 0x8891f2,
+        accent: 0x4752c4,
+        accent_hover: 0x3c45a8,
+        text: 0x4752c4,
+        text_dark: 0xa5acff,
+    },
     Mascot {
         id: "pink",
         name: "Pink",
+        look: Look::Tinted,
         body: 0xff8fc6,
         body_dark: 0xf772b0,
         accent: 0xd1307a,
@@ -46,18 +77,9 @@ pub const MASCOTS: [Mascot; 9] = [
         text_dark: 0xff7eb6,
     },
     Mascot {
-        id: "purple",
-        name: "Purple",
-        body: 0xb994ff,
-        body_dark: 0x9d70f5,
-        accent: 0x7a45d6,
-        accent_hover: 0x6738bd,
-        text: 0x6f3fd1,
-        text_dark: 0xb99aff,
-    },
-    Mascot {
         id: "green",
         name: "Green",
+        look: Look::Tinted,
         body: 0x7fd99c,
         body_dark: 0x52c27a,
         accent: 0x1a8048,
@@ -68,6 +90,7 @@ pub const MASCOTS: [Mascot; 9] = [
     Mascot {
         id: "teal",
         name: "Teal",
+        look: Look::Tinted,
         body: 0x6fd4cd,
         body_dark: 0x3dbab2,
         accent: 0x0c7f79,
@@ -78,6 +101,7 @@ pub const MASCOTS: [Mascot; 9] = [
     Mascot {
         id: "gold",
         name: "Gold",
+        look: Look::Tinted,
         body: 0xffd25c,
         body_dark: 0xf5bd30,
         accent: 0x9a6500,
@@ -88,6 +112,7 @@ pub const MASCOTS: [Mascot; 9] = [
     Mascot {
         id: "orange",
         name: "Orange",
+        look: Look::Tinted,
         body: 0xffab66,
         body_dark: 0xf78f3e,
         accent: 0xc2530a,
@@ -98,6 +123,7 @@ pub const MASCOTS: [Mascot; 9] = [
     Mascot {
         id: "red",
         name: "Red",
+        look: Look::Tinted,
         body: 0xff8c85,
         body_dark: 0xf26a62,
         accent: 0xd12c26,
@@ -108,6 +134,7 @@ pub const MASCOTS: [Mascot; 9] = [
     Mascot {
         id: "graphite",
         name: "Graphite",
+        look: Look::Tinted,
         body: 0xb8bdc6,
         body_dark: 0x8d939e,
         accent: 0x565b64,
@@ -117,9 +144,31 @@ pub const MASCOTS: [Mascot; 9] = [
     },
 ];
 
-/// Index of a saved id (unknown ids, e.g. from a newer version, fall back to the default).
-pub fn index(id: &str) -> usize {
-    MASCOTS.iter().position(|m| m.id == id).unwrap_or(0)
+/// The mascot shown: the saved id, or the style's own when none is saved (or the id is
+/// unknown, e.g. from a newer version).
+pub fn resolve(id: &str, discord: bool) -> usize {
+    MASCOTS
+        .iter()
+        .position(|m| !id.is_empty() && m.id == id)
+        .unwrap_or(own(discord))
+}
+
+pub fn own(discord: bool) -> usize {
+    if discord {
+        DISCORD
+    } else {
+        CLASSIC
+    }
+}
+
+/// What Settings saves when `i` is picked: nothing for the style's own, so that one keeps
+/// following the style.
+pub fn saved_id(i: usize, discord: bool) -> &'static str {
+    if i == own(discord) {
+        ""
+    } else {
+        MASCOTS[i].id
+    }
 }
 
 pub fn color(rgb: u32) -> Color {
@@ -148,17 +197,37 @@ mod tests {
     }
 
     #[test]
-    fn default_is_the_original_blue() {
-        assert_eq!(MASCOTS[0].id, "blue");
-        assert_eq!(index(""), 0);
-        assert_eq!(index("from-the-future"), 0);
-        assert_eq!(index("pink"), 1);
+    fn each_style_defaults_to_its_own() {
+        assert_eq!(MASCOTS[CLASSIC].look, Look::Kompacter);
+        assert_eq!(MASCOTS[DISCORD].look, Look::Discord);
+        assert_eq!(resolve("", false), CLASSIC);
+        assert_eq!(resolve("", true), DISCORD);
+        assert_eq!(resolve("from-the-future", true), DISCORD);
+        // A choice stays whatever the style.
+        assert_eq!(resolve("blue", true), CLASSIC);
+        assert_eq!(resolve("discord", false), DISCORD);
+        assert_eq!(MASCOTS[resolve("pink", false)].id, "pink");
     }
 
     #[test]
-    fn ids_are_unique() {
+    fn picking_the_style_s_own_saves_nothing() {
+        assert_eq!(saved_id(CLASSIC, false), "");
+        assert_eq!(saved_id(DISCORD, true), "");
+        assert_eq!(saved_id(CLASSIC, true), "blue");
+        assert_eq!(saved_id(DISCORD, false), "discord");
+        assert_eq!(saved_id(2, true), MASCOTS[2].id);
+    }
+
+    #[test]
+    fn ids_are_unique_and_only_the_others_are_tinted() {
         for (i, m) in MASCOTS.iter().enumerate() {
-            assert_eq!(index(m.id), i, "{}", m.id);
+            assert_eq!(resolve(m.id, false), i, "{}", m.id);
+            assert_eq!(
+                m.look == Look::Tinted,
+                i != CLASSIC && i != DISCORD,
+                "{}",
+                m.id
+            );
         }
     }
 

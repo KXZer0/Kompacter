@@ -393,11 +393,9 @@ impl App {
             prefs.set_theme_options(ModelRc::new(VecModel::from(options)));
         }
         prefs.set_theme_index(index);
-        // Classic shows the blob it keeps: blue, or blurple in Discord style.
         let swatches: Vec<slint::Color> = mascot::MASCOTS
             .iter()
-            .enumerate()
-            .map(|(i, m)| mascot::color(if i == 0 && discord { 0x9aa4ff } else { m.body }))
+            .map(|m| mascot::color(m.body))
             .collect();
         if !same_rows(&prefs.get_mascot_colors(), &swatches) {
             prefs.set_mascot_colors(ModelRc::new(VecModel::from(swatches)));
@@ -406,7 +404,7 @@ impl App {
         if !same_rows(&prefs.get_mascot_names(), &names) {
             prefs.set_mascot_names(ModelRc::new(VecModel::from(names)));
         }
-        prefs.set_mascot_index(mascot::index(&s.mascot) as i32);
+        prefs.set_mascot_index(mascot::resolve(&s.mascot, discord) as i32);
         prefs.set_output_index(match s.output.as_str() {
             "beside" => 1,
             "custom" => 2,
@@ -474,8 +472,15 @@ impl App {
             "dark" => true,
             _ => system_dark,
         });
-        theme.set_style((s.style == "discord") as i32);
-        self.tint_mood(s.style == "discord");
+        let discord = s.style == "discord";
+        let m = &mascot::MASCOTS[mascot::resolve(&s.mascot, discord)];
+        theme.set_style(discord as i32);
+        // The tray icon has the two pre-drawn blobs; a tinted one keeps the style's.
+        self.tint_mood(match m.look {
+            mascot::Look::Kompacter => false,
+            mascot::Look::Discord => true,
+            mascot::Look::Tinted => discord,
+        });
         theme.set_dt(match s.discord_theme.as_str() {
             "light" => 0,
             "ash" => 1,
@@ -484,15 +489,13 @@ impl App {
             _ if system_dark => 2,
             _ => 0,
         });
-        let i = mascot::index(&s.mascot);
-        let m = &mascot::MASCOTS[i];
+        theme.set_mascot_look(m.look as i32);
         theme.set_m_body(mascot::color(m.body));
         theme.set_m_body_dark(mascot::color(m.body_dark));
         theme.set_m_accent(mascot::color(m.accent));
         theme.set_m_accent_hover(mascot::color(m.accent_hover));
         theme.set_m_text(mascot::color(m.text));
         theme.set_m_text_dark(mascot::color(m.text_dark));
-        theme.set_tinted(i != 0);
     }
 
     /// Show the available automatic features and the compression preference.
@@ -1327,7 +1330,8 @@ pub(crate) fn start() -> Result<(), slint::PlatformError> {
         let a = app.clone();
         prefs.on_set_mascot(move |i| {
             let i = (i.max(0) as usize).min(mascot::MASCOTS.len() - 1);
-            a.settings.borrow_mut().mascot = mascot::MASCOTS[i].id.into();
+            let discord = a.settings.borrow().style == "discord";
+            a.settings.borrow_mut().mascot = mascot::saved_id(i, discord).into();
             a.save();
             a.sync_settings();
         });
