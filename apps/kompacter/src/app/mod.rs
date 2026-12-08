@@ -4,6 +4,7 @@ mod flow;
 pub(crate) mod format;
 #[cfg(target_os = "linux")]
 mod linux_desktop;
+mod mascot;
 mod news;
 mod output;
 mod quick;
@@ -392,6 +393,20 @@ impl App {
             prefs.set_theme_options(ModelRc::new(VecModel::from(options)));
         }
         prefs.set_theme_index(index);
+        // Classic shows the blob it keeps: blue, or blurple in Discord style.
+        let swatches: Vec<slint::Color> = mascot::MASCOTS
+            .iter()
+            .enumerate()
+            .map(|(i, m)| mascot::color(if i == 0 && discord { 0x9aa4ff } else { m.body }))
+            .collect();
+        if !same_rows(&prefs.get_mascot_colors(), &swatches) {
+            prefs.set_mascot_colors(ModelRc::new(VecModel::from(swatches)));
+        }
+        let names: Vec<SharedString> = mascot::MASCOTS.iter().map(|m| m.name.into()).collect();
+        if !same_rows(&prefs.get_mascot_names(), &names) {
+            prefs.set_mascot_names(ModelRc::new(VecModel::from(names)));
+        }
+        prefs.set_mascot_index(mascot::index(&s.mascot) as i32);
         prefs.set_output_index(match s.output.as_str() {
             "beside" => 1,
             "custom" => 2,
@@ -469,6 +484,15 @@ impl App {
             _ if system_dark => 2,
             _ => 0,
         });
+        let i = mascot::index(&s.mascot);
+        let m = &mascot::MASCOTS[i];
+        theme.set_m_body(mascot::color(m.body));
+        theme.set_m_body_dark(mascot::color(m.body_dark));
+        theme.set_m_accent(mascot::color(m.accent));
+        theme.set_m_accent_hover(mascot::color(m.accent_hover));
+        theme.set_m_text(mascot::color(m.text));
+        theme.set_m_text_dark(mascot::color(m.text_dark));
+        theme.set_tinted(i != 0);
     }
 
     /// Show the available automatic features and the compression preference.
@@ -899,11 +923,15 @@ pub(crate) fn start() -> Result<(), slint::PlatformError> {
         sys::leave_handoff(&sys::file_args(std::env::args()));
         // After "Restart" in Settings the old copy is still closing: wait for it.
         let restarted = std::env::args().any(|a| a == RESTARTED_ARG);
-        if !(if restarted {
-            sys::wait_first_instance()
-        } else {
-            sys::first_instance()
-        }) {
+        // Dev builds: a snapshot run (see KOMPACTER_SNAPSHOT) works beside a running copy.
+        let snapshot = cfg!(debug_assertions) && std::env::var_os("KOMPACTER_SNAPSHOT").is_some();
+        if !snapshot
+            && !(if restarted {
+                sys::wait_first_instance()
+            } else {
+                sys::first_instance()
+            })
+        {
             return Ok(());
         }
     }
@@ -1297,6 +1325,13 @@ pub(crate) fn start() -> Result<(), slint::PlatformError> {
             a.sync_settings();
         });
         let a = app.clone();
+        prefs.on_set_mascot(move |i| {
+            let i = (i.max(0) as usize).min(mascot::MASCOTS.len() - 1);
+            a.settings.borrow_mut().mascot = mascot::MASCOTS[i].id.into();
+            a.save();
+            a.sync_settings();
+        });
+        let a = app.clone();
         prefs.on_set_output(move |i| {
             let i = i.clamp(0, 3) as usize;
             if i == 2 && a.settings.borrow().output_dir.is_empty() {
@@ -1628,11 +1663,16 @@ fn snapshot_and_quit(app: &Rc<App>, out: PathBuf) {
 }
 
 /// Dev builds only: `KOMPACTER_DEMO=big|split|trim|busy|done|toobig|parts|error|settings|drag|discord|welcome(-2|-3|-4|-preference)|news|update|update-screen|update-settings`
-/// shows a screen with sample data, for screenshots.
+/// shows a screen with sample data, for screenshots. `KOMPACTER_MASCOT=<color id>` shows
+/// it in that mascot color (not saved).
 #[cfg(debug_assertions)]
 fn demo(app: &Rc<App>, which: &str) {
     use crate::frontend::{DetailRow, DiffRow};
 
+    if let Ok(id) = std::env::var("KOMPACTER_MASCOT") {
+        app.settings.borrow_mut().mascot = id;
+        app.sync_settings();
+    }
     let ui = app.ui();
     ui.set_file_name("Valorant clutch 4K.mp4".into());
     ui.set_file_meta("1:42 · 2560×1440 · 128 MB".into());

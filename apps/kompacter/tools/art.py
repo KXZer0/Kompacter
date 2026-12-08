@@ -13,12 +13,15 @@ SS = 4                 # supersampling for smooth edges
 def hexc(h):
     return np.array([int(h[i:i + 2], 16) for i in (1, 3, 5)], float) / 255
 
-def body(a, b, c, path, gloss_path=None):
+def grid():
     n = W * S * SS
     m = H * S * SS
     x = (np.arange(n) + 0.5) / (S * SS)
     y = (np.arange(m) + 0.5) / (S * SS)
-    X, Y = np.meshgrid(x, y)
+    return np.meshgrid(x, y)
+
+def outline(X, Y):
+    """The blob's uneven shape: True inside."""
     # Four elliptical corners (CSS border-radius 47% 53% 45% 55% / 55% 52% 48% 45%).
     tl = (X < 62.04) & (Y < 63.8)
     tr = (X >= 62.04) & (Y < 60.32)
@@ -29,19 +32,33 @@ def body(a, b, c, path, gloss_path=None):
     inside &= ~tr | (((X - 62.04) / 69.96) ** 2 + ((Y - 60.32) / 60.32) ** 2 <= 1)
     inside &= ~br | (((X - 72.6) / 59.4) ** 2 + ((Y - 60.32) / 55.68) ** 2 <= 1)
     inside &= ~bl | (((X - 72.6) / 72.6) ** 2 + ((Y - 63.8) / 52.2) ** 2 <= 1)
+    return inside
 
-    # 150° linear gradient: a → b (55%) → c.
+def ramp(X, Y):
+    """Position along the 150° body gradient, 0 (top left) to 1 (bottom right)."""
     ang = np.radians(150)
     dx, dy = np.sin(ang), -np.cos(ang)
     L = abs(W * dx) + abs(H * dy)
-    t = np.clip(((X - W / 2) * dx + (Y - H / 2) * dy) / L + 0.5, 0, 1)[..., None]
+    return np.clip(((X - W / 2) * dx + (Y - H / 2) * dy) / L + 0.5, 0, 1)[..., None]
+
+def shade_light(Y):
+    """Inner shade at the bottom and inner light at the top (mix amounts)."""
+    shade = np.clip((Y - H * 0.62) / (H * 0.38), 0, 1)[..., None] ** 1.6 * 0.24
+    light = np.clip(1 - Y / (H * 0.2), 0, 1)[..., None] ** 2 * 0.45
+    return shade, light
+
+def body(a, b, c, path, gloss_path=None):
+    X, Y = grid()
+    inside = outline(X, Y)
+
+    # 150° linear gradient: a → b (55%) → c.
+    t = ramp(X, Y)
     A, B, C = hexc(a), hexc(b), hexc(c)
     col = np.where(t < 0.55, A + (B - A) * (t / 0.55), B + (C - B) * ((t - 0.55) / 0.45))
 
     # Inner shade at the bottom, inner light at the top.
-    shade = np.clip((Y - H * 0.62) / (H * 0.38), 0, 1)[..., None] ** 1.6 * 0.24
+    shade, light = shade_light(Y)
     col = col * (1 - shade) + np.array([25, 45, 120]) / 255 * shade
-    light = np.clip(1 - Y / (H * 0.2), 0, 1)[..., None] ** 2 * 0.45
     col = col * (1 - light) + light
 
     # Gloss: a soft white ellipse, tilted, at the top left. Its own image, so the body can
@@ -61,6 +78,36 @@ def body(a, b, c, path, gloss_path=None):
     img = Image.fromarray((np.clip(rgba, 0, 1) * 255 + 0.5).astype(np.uint8), "RGBA")
     img.save(path, optimize=True)
 
+def tint(mask_path, tone_path):
+    """The body for a chosen mascot color, in two layers drawn over each other.
+
+    mask: white in the blob's shape; the app colorizes it with the chosen (middle) color.
+    tone: grey with alpha, drawn untinted on top. It lightens toward the top left and
+    darkens toward the bottom right like the blue gradient (light end ≈ 78% of the way to
+    white, deep end 20% toward black: more turns colors muddy), then adds a softer inner
+    shade and the same inner light. Each step mixes toward white or black, so together
+    they are one layer: base·k + c, which is base under grey c/(1−k) at alpha 1−k.
+    The body's own color should therefore be a little deeper than the blue one's middle.
+    """
+    X, Y = grid()
+    inside = outline(X, Y).astype(float)[..., None]
+    t = ramp(X, Y)
+    w = np.clip(1 - t / 0.55, 0, 1) * 0.78
+    d = np.clip((t - 0.55) / 0.45, 0, 1) * 0.2
+    shade, light = shade_light(Y)
+    shade = shade * 0.6  # toward black, not the blue body's navy, so lighter
+    k = (1 - w) * (1 - d) * (1 - shade) * (1 - light)
+    c = w * (1 - shade) * (1 - light) + light
+    alpha = (1 - k) * inside
+    grey = c * inside  # premultiplied: grey · alpha
+    down = lambda v: v.reshape(H * S, SS, W * S, SS, -1).mean(axis=(1, 3))
+    alpha, grey, cover = down(alpha), down(grey), down(inside)
+    g = np.where(alpha > 1e-6, grey / np.maximum(alpha, 1e-6), 0)
+    tone = np.dstack([g, g, g, alpha])
+    mask = np.dstack([np.ones_like(cover)] * 3 + [cover])
+    for img, path in ((mask, mask_path), (tone, tone_path)):
+        Image.fromarray((np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8), "RGBA").save(path, optimize=True)
+
 def shadow(path):
     w, h = int(W * 0.64 * S), 12 * S
     x = (np.arange(w) + 0.5) / w * 2 - 1
@@ -75,6 +122,7 @@ body("#e9f2ff", "#9cc4ff", "#5b8cff", "frontend/blob-light.png", "frontend/blob-
 body("#cfe2ff", "#7aa9ff", "#3d6fff", "frontend/blob-dark.png")
 body("#e6e8ff", "#9aa4ff", "#5865f2", "frontend/blob-discord-light.png")
 body("#d6daff", "#8891f2", "#5865f2", "frontend/blob-discord-dark.png")
+tint("frontend/blob-mask.png", "frontend/blob-tone.png")
 shadow("frontend/blob-shadow.png")
 
 # Flyout shadow with a 34 px nine-slice border, stretched only along straight edges.
