@@ -52,6 +52,8 @@ impl Blob {
         (self == Blob::Discord) as usize
     }
 
+    /// The color to repaint the blob in, if any (the Dock has no tinted art).
+    #[cfg(not(target_os = "macos"))]
     fn body(self) -> Option<u32> {
         match self {
             Blob::Tinted { body, .. } => Some(body),
