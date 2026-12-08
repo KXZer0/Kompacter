@@ -374,7 +374,7 @@ def settings(clip, trip):
     r = Recorder("settings", {})
     r.cursor = (DESK_W * 0.42, DESK_H * 0.5)
     r.wait(0.6)
-    r.click(r.app(278, 41), 0.9)        # gear
+    r.click(r.app(342, 41), 0.9)        # gear
     r.wait(1.0)
     for y in (197, 241, 285, 329):      # along the targets: Nitro, Slack, WhatsApp, Telegram
         r.move(r.app(180, y), 0.3)

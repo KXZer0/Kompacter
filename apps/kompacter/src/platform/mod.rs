@@ -177,7 +177,8 @@ pub const START_WITH_SYSTEM_NAME: &str = if cfg!(windows) {
 };
 
 /// Dev builds only: `KOMPACTER_DEMO_WINDOWS` gives Settings the rows and wording Windows
-/// has, for the README demos (recorded on Linux, shown on a Windows-like desktop).
+/// has and hides the panel's Hide and Quit buttons, for the README demos (recorded on
+/// Linux, shown on a Windows-like desktop).
 pub fn demo_windows() -> bool {
     cfg!(all(debug_assertions, not(windows)))
         && std::env::var_os("KOMPACTER_DEMO_WINDOWS").is_some()

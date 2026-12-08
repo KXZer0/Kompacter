@@ -62,7 +62,8 @@
   paste guard's bar). `KOMPACTER_DROP=<file>@<seconds>` acts out a drop at that time, and
   `KOMPACTER_DEMO_COPY=1` reports a successful copy in the isolated Linux README recorder.
   Release builds use the desktop file clipboard. `KOMPACTER_DEMO_WINDOWS=1` gives Settings
-  the rows and wording Windows has, so the Linux recording matches the Windows-like desktop.
+  the rows and wording Windows has and hides the panel's Linux-only Hide and Quit buttons, so
+  the Linux recording matches the Windows-like desktop.
 - README media: `tools/media/banner.py` draws the banner from the app's art (the same
   squash the compressing tray icon plays); `tools/media/record.py` drives an optimized dev
   build on a virtual display (Xvfb) with real clicks and saves each frame with its alpha;
