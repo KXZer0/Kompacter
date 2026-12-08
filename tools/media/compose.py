@@ -123,11 +123,9 @@ def desktop(w, h, bar):
     x0 = w // 2 - len(icons) * 40 // 2
     for i, k in enumerate(icons):
         img.alpha_composite(taskbar_icon(k), (x0 + i * 40 + 8, h - bar + 12))
-    # Tray: chevron, Kompacter's icon, wifi/volume glyphs, clock.
+    # Tray: chevron, (Kompacter's icon: drawn per frame), wifi/volume glyphs, clock.
     tx = w - 210
     d.text((tx, h - bar / 2), "^", font=font(13), fill=(70, 74, 86), anchor="lm")
-    tray = Image.open(os.path.join(UI, "tray.png")).convert("RGBA").resize((18, 18), Image.LANCZOS)
-    img.alpha_composite(tray, (tx + 22, h - bar // 2 - 9))
     cx, cy = tx + 68, h - bar / 2
     for r in (9, 6, 3):
         d.arc([cx - r, cy - r + 4, cx + r, cy + r + 4], 225, 315, fill=(60, 64, 76), width=2)
@@ -148,6 +146,25 @@ def place_icons(img, icons):
             ty = y + 30 + line_i * 15
             d.text((x, ty + 1), line, font=font(12, "Medium"), fill=(255, 255, 255, 200), anchor="mm")
             d.text((x, ty), line, font=font(12, "Medium"), fill=(28, 32, 44), anchor="mm")
+
+
+def tray_spot(w, h, bar):
+    return w - 210 + 22, h - bar // 2 - 9
+
+
+TRAY_PX = 18
+
+
+@lru_cache(None)
+def tray_icons():
+    """The tray icon: idle, and the 16 compressing frames the app plays (10 fps) while a
+    file shrinks (frontend/tray/, drawn by apps/kompacter/tools/tray_icons.py)."""
+    idle = Image.open(os.path.join(UI, "tray.png")).convert("RGBA").resize((TRAY_PX, TRAY_PX), Image.LANCZOS)
+    strip = Image.open(os.path.join(UI, "tray", "kompacter-busy-48.png")).convert("RGBA")
+    n = strip.height
+    busy = [strip.crop((i * n, 0, i * n + n, n)).resize((TRAY_PX, TRAY_PX), Image.LANCZOS)
+            for i in range(strip.width // n)]
+    return idle, busy
 
 
 # ---------------------------------------------------------------- cursor
@@ -178,8 +195,9 @@ def unpremultiply(rgba):
     return np.dstack([np.clip(rgb, 0, 255), rgba[..., 3:4]]).astype(np.uint8)
 
 
-def compose_frame(base, win_png, f, icons_layer, ghost_icons, clicks_t):
+def compose_frame(base, win_png, f, tray, ghost_icons, clicks_t):
     frame = base.copy()
+    frame.alpha_composite(tray[0], tray[1])
     win = Image.fromarray(unpremultiply(np.array(Image.open(win_png))), "RGBA")
     wx, wy = f["win"]
     # Frosted glass: blur what's under the window where it's see-through.
@@ -239,6 +257,8 @@ def build(name, icons=()):
               and not frames[i].get("ghost") and not frames[i - 1].get("ghost")]
     total = times[-1]
     n_out = int(total * FPS)
+    spot = tray_spot(w, h, bar)
+    idle, busy = tray_icons()
     with tempfile.TemporaryDirectory() as tmp:
         j = 0
         for k in range(n_out):
@@ -246,7 +266,9 @@ def build(name, icons=()):
             while j + 1 < len(frames) and times[j + 1] <= t:
                 j += 1
             f = frames[j]
-            img = compose_frame(base, os.path.join(src, f"{j:05d}.png"), f, None, ghost_icons,
+            # While the job runs (the time-lapse) the tray icon plays the press.
+            icon = busy[int(t * 10) % len(busy)] if f["lapse"] else idle
+            img = compose_frame(base, os.path.join(src, f"{j:05d}.png"), f, (icon, spot), ghost_icons,
                                 [t - c for c in clicks])
             img.save(os.path.join(tmp, f"o{k:05d}.png"))
         out = os.path.join(OUT, f"{name}.gif")
@@ -264,7 +286,7 @@ def clip_thumb():
     clip = os.path.join(TMP, "samples", "Kompacter intro.mp4")
     p = os.path.join(TMP, "thumb.png")
     if not os.path.exists(p):
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", "20", "-i", clip, "-frames:v", "1",
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", "1.9", "-i", clip, "-frames:v", "1",
                         "-vf", "scale=320:-1", p], check=True)
     return Image.open(p).convert("RGBA")
 

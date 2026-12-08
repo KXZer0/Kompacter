@@ -155,6 +155,8 @@ impl App {
             InputEvent::ShortcutTaken(taken) => {
                 self.ui().global::<Prefs>().set_shortcut_taken(taken);
             }
+            // (Recording the README demos: Windows has the shortcut.)
+            InputEvent::ShortcutUnsupported if sys::demo_windows() => {}
             InputEvent::ShortcutUnsupported => {
                 self.ui()
                     .global::<Prefs>()
@@ -298,8 +300,13 @@ impl App {
         }
         let capabilities = &sys::CAPABILITIES;
         prefs.set_global_shortcut_available(capabilities.global_shortcut);
-        prefs.set_paste_guard_available(capabilities.paste_guard);
-        let copies = sys::watch_copies_support();
+        let windows = sys::demo_windows();
+        prefs.set_paste_guard_available(capabilities.paste_guard || windows);
+        let copies = if windows {
+            Ok(())
+        } else {
+            sys::watch_copies_support()
+        };
         prefs.set_watch_copies_available(capabilities.watch_copies);
         prefs.set_watch_copies_note(copies.err().unwrap_or_default().into());
         prefs.set_watch_folders_available(capabilities.watch_folders);

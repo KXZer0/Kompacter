@@ -1,15 +1,20 @@
 """Records the README demos from the real app.
 
-The debug build runs on a virtual X display (Xvfb + openbox). A scenario moves the real
-pointer and clicks with xdotool, and every frame the app window is read with its alpha.
+The app runs on a virtual X display (Xvfb + openbox). A scenario moves the real pointer
+and clicks with xdotool, and every frame the app window is read with its alpha.
 `compose.py` then puts the frames on a made-up desktop, draws the cursor, and writes a GIF.
+
+It's an optimized build that keeps the dev-only demo hooks (KOMPACTER_DROP and friends
+need debug assertions): a plain debug build draws so slowly on the software renderer that
+it falls seconds behind the pointer.
 
 Setup (Linux):  apt-get install xvfb openbox xdotool libxkbcommon-x11-0 fonts-inter
                 pip install python-xlib numpy pillow
 Run from the repo root:
-    cargo build -p kompacter
+    CARGO_TARGET_DIR=target/demo CARGO_PROFILE_DEV_OPT_LEVEL=2 CARGO_PROFILE_DEV_DEBUG=0 \
+        cargo build -p kompacter
     python3 tools/media/record.py compress   (or trim, folder, settings; `all` for every one)
-Samples are made with ffmpeg in $KOMPACTER_MEDIA_TMP (default /tmp/kompacter-media).
+Samples are made in $KOMPACTER_MEDIA_TMP (default /tmp/kompacter-media).
 """
 import json
 import math
@@ -25,8 +30,9 @@ from Xlib import X, display
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 TMP = os.environ.get("KOMPACTER_MEDIA_TMP", "/tmp/kompacter-media")
-EXE = os.path.join(ROOT, "target", "debug", "Kompacter")
-OUTPUT_DIR = os.path.join(ROOT, "target", "debug", "Kompacted")
+EXE = os.path.join(ROOT, "target", "demo", "debug", "Kompacter")
+# Results land in Kompacter's own folder: on Linux, ~/Videos/Kompacter (app_env's home).
+OUTPUT_DIR = os.path.join(TMP, "home", "Videos", "Kompacter")
 DISP = ":99"
 
 # The made-up desktop (compose.py draws it); the window sits bottom-right like the tray
@@ -42,9 +48,10 @@ def sh(*args, **kw):
 # ---------------------------------------------------------------- samples
 
 def samples():
-    """The clip (Kompacter's intro video, re-encoded at a high bitrate so it's over the
-    20 MB limit like a raw capture would be) and a folder of clips + photos. Made once.
-    Point KOMPACTER_DEMO_CLIP at the intro video (or any good-looking 1080p clip)."""
+    """The clip (re-encoded at a high bitrate so it's over the 20 MB limit like a raw
+    capture would be) and a folder of clips + photos. Made once. The clip is
+    KOMPACTER_DEMO_CLIP (any good-looking 1080p clip), or else 56 s of the banner's
+    press scene drawn full screen by banner.py."""
     s = os.path.join(TMP, "samples")
     clip = os.path.join(s, "Kompacter intro.mp4")
     trip = os.path.join(s, "Trip")
@@ -55,7 +62,10 @@ def samples():
     if not os.path.exists(clip):
         src = os.environ.get("KOMPACTER_DEMO_CLIP")
         if not src:
-            raise SystemExit("set KOMPACTER_DEMO_CLIP to a 1080p clip (the intro video)")
+            src = os.path.join(s, "intro source.mp4")
+        if not os.path.exists(src):
+            sh(sys.executable, os.path.join(ROOT, "tools", "media", "banner.py"), "--video", src, "56",
+               cwd=ROOT)
         jobs.append(ff + ["-i", src, "-c:v", "libx264", "-preset", "veryfast", "-b:v", "9M",
                           "-maxrate", "9M", "-minrate", "9M", "-bufsize", "9M",
                           "-x264-params", "nal-hrd=cbr:filler=1", "-c:a", "aac", "-b:a", "192k", clip])
@@ -99,8 +109,8 @@ def app_env(extra):
     cfg = os.path.join(home, ".config", "app.kompacter.desktop")
     os.makedirs(cfg, exist_ok=True)
     with open(os.path.join(cfg, "settings.json"), "w") as f:
-        json.dump({"auto_hide": False, "welcomed": True, "theme": "light",
-                   "tray_tip_seen": True, "start_default_done": True}, f)
+        json.dump({"autoHide": False, "welcomed": True, "theme": "light",
+                   "trayTipSeen": True, "startDefaultDone": True}, f)
     fc = os.path.join(home, ".config", "fontconfig")
     os.makedirs(fc, exist_ok=True)
     alias = "".join(
@@ -110,8 +120,9 @@ def app_env(extra):
         f.write(f'<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig>{alias}</fontconfig>')
     return {**os.environ, "DISPLAY": DISP, "HOME": home, "XDG_CONFIG_HOME": os.path.join(home, ".config"),
             "SLINT_BACKEND": "winit-software",
-            # Linux has no file clipboard yet; show the Windows result ("Copied").
-            "KOMPACTER_DEMO_COPY": "1", **extra}
+            # Show what Windows shows: the result is copied ("Copied"; Linux has no file
+            # clipboard yet), and Settings has Windows' rows and wording.
+            "KOMPACTER_DEMO_COPY": "1", "KOMPACTER_DEMO_WINDOWS": "1", **extra}
 
 
 class Recorder:
@@ -162,9 +173,15 @@ class Recorder:
         return DESK_W - w, DESK_H - TASKBAR - h
 
     def frame(self):
-        g = self.win.get_geometry()
-        img = self.win.get_image(0, 0, g.width, g.height, X.ZPixmap, 0xffffffff)
-        a = np.frombuffer(img.data, np.uint8).reshape(g.height, g.width, 4)[..., [2, 1, 0, 3]]
+        # Right after the window grows its new part isn't drawn yet (opaque white): the
+        # bottom corner is always see-through once it is, so wait for that.
+        for _ in range(20):
+            g = self.win.get_geometry()
+            img = self.win.get_image(0, 0, g.width, g.height, X.ZPixmap, 0xffffffff)
+            a = np.frombuffer(img.data, np.uint8).reshape(g.height, g.width, 4)[..., [2, 1, 0, 3]]
+            if a[-1, 0, 3] < 255:
+                break
+            time.sleep(0.01)
         i = len(self.frames)
         Image.fromarray(a, "RGBA").save(os.path.join(self.dir, f"{i:05d}.png"), compress_level=1)
         wx, wy = self.win_desk(g.width, g.height)
@@ -206,7 +223,7 @@ class Recorder:
         if rest > 0:
             time.sleep(rest)
 
-    def move(self, to, secs=0.6):
+    def move(self, to, secs=0.6, arc=0.08):
         x0, y0 = self.cursor
         x1, y1 = to
         start = self.t()
@@ -214,7 +231,7 @@ class Recorder:
             u = min((self.t() - start) / secs, 1)
             e = 0.5 - 0.5 * math.cos(math.pi * u)
             # A slight arc, like a hand.
-            bow = math.sin(math.pi * u) * 0.08 * math.hypot(x1 - x0, y1 - y0)
+            bow = math.sin(math.pi * u) * arc * math.hypot(x1 - x0, y1 - y0)
             nx, ny = -(y1 - y0), (x1 - x0)
             n = math.hypot(nx, ny) or 1
             self.cursor = (x0 + (x1 - x0) * e + nx / n * bow, y0 + (y1 - y0) * e + ny / n * bow)
@@ -235,13 +252,14 @@ class Recorder:
         self.down = False
         self.wait(0.1)
 
-    def drag(self, to, secs=0.6, steps_wait=0.0):
-        """Press, move, release on the window (real drag, e.g. a trim handle)."""
+    def drag(self, to, secs=0.6, steps_wait=0.0, arc=0.08):
+        """Press, move, release on the window (real drag, e.g. a trim handle). Inside a
+        scrolling page drag straight (arc=0): moving up or down scrolls the page instead."""
         env = {**os.environ, "DISPLAY": DISP}
         self.down = True
         sh("xdotool", "mousedown", "1", env=env)
         self.wait(0.08)
-        self.move(to, secs)
+        self.move(to, secs, arc)
         self.wait(steps_wait)
         sh("xdotool", "mouseup", "1", env=env)
         self.down = False
@@ -254,16 +272,22 @@ class Recorder:
             self.wait(gap)
 
     def until_output(self, timeout=600, fps=4):
-        """Time-lapse until the result file appears (compose speeds this part up)."""
+        """Time-lapse until the result file appears (compose speeds this part up). It
+        looks between frames too, so the press's finale is recorded in real time from
+        its start."""
+        def done():
+            # A result exists and ffmpeg has finished (it writes the file as it goes).
+            made = os.path.isdir(OUTPUT_DIR) and any(".kompacter." in n for n in os.listdir(OUTPUT_DIR))
+            return made and subprocess.run(["pgrep", "-x", "ffmpeg"], capture_output=True).returncode != 0
         self.lapse = True
         start = self.t()
         while self.t() - start < timeout:
             self.frame()
-            # Done: a result exists and ffmpeg has finished (it writes the file as it goes).
-            made = os.path.isdir(OUTPUT_DIR) and any(".kompacter." in n for n in os.listdir(OUTPUT_DIR))
-            if made and subprocess.run(["pgrep", "-x", "ffmpeg"], capture_output=True).returncode != 0:
+            next_frame = self.t() + 1 / fps
+            while self.t() < next_frame and not done():
+                time.sleep(0.03)
+            if done():
                 break
-            time.sleep(1 / fps)
         self.lapse = False
 
     def finish(self):
@@ -358,20 +382,31 @@ def settings(clip, trip):
     r.wait(0.6)
     r.click(r.app(342, 41), 0.9)        # gear
     r.wait(1.0)
-    for y in (153, 197):                # along the targets
-        r.move(r.app(180, y), 0.35)
-        r.wait(0.3)
-    r.click(r.app(180, 241), 0.35)      # Email 25 MB
+    for y in (197, 241, 285, 329):      # along the targets: Nitro, Slack, WhatsApp, Telegram
+        r.move(r.app(180, y), 0.3)
+        r.wait(0.25)
+    r.click(r.app(180, 241), 0.35)      # Slack 1 GB
     r.wait(0.9)
     r.move(r.app(190, 420), 0.5)
-    r.wheel(5)
+    r.wheel(6)                          # the compression preference, with the formats under it
     r.wait(0.8)
-    for y in (397, 453, 509):           # the automatic features (hover previews)
+    r.move(r.app(192, 147), 0.6)        # its knob, on Balanced
+    r.wait(0.2)
+    r.drag(r.app(325, 147), 0.6, arc=0)  # Quality
+    r.wait(1.6)
+    r.drag(r.app(58, 147), 0.9, arc=0)  # Compatibility
+    r.wait(1.6)
+    r.drag(r.app(192, 147), 0.6, arc=0)  # back to Balanced
+    r.wait(0.8)
+    r.move(r.app(200, 300), 0.4)
+    r.wheel(2)
+    r.wait(0.6)
+    for y in (331, 387, 443):           # the automatic features (hover previews)
         r.move(r.app(140, y), 0.45)
         r.wait(1.8)
     r.move(r.app(200, 560), 0.5)
-    r.wheel(6)
-    r.wait(1.2)
+    r.wheel(2)                          # General
+    r.wait(1.4)
     r.move(r.app(36, 41), 0.8)          # back
     r.wait(0.2)
     r.click()

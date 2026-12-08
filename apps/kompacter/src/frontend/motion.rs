@@ -217,6 +217,7 @@ impl App {
         // Reset the press while it's out of sight, so the next run starts open.
         if was == View::Busy && self.view() != View::Busy {
             ui.set_squeeze(0.0);
+            ui.set_finish(false);
         }
         self.mood_for_view(was);
         self.sync_window_height();

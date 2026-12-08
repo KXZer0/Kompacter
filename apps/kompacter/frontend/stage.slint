@@ -4,7 +4,7 @@
 
 import { Theme, Fx } from "theme.slint";
 
-export enum Mood { idle, hungry, worried, busy, happy }
+export enum Mood { idle, hungry, worried, busy, happy, pop }
 
 /// A face part drawn in "face units" (the face is 52×28 units) and scaled by `k`.
 component Mark inherits Path {
@@ -34,7 +34,15 @@ component Mark inherits Path {
 export component Blob inherits Rectangle {
     in property <Mood> mood;
     in property <float> s: 1;
+    /// The press's squeeze: 0 open … 1 squashed to half height.
     in property <float> c: 0;
+    /// Width and height factors under the press (the squeeze `c` unless given).
+    in property <float> squash-x: 1 + 0.2 * c;
+    in property <float> squash-y: 1 - 0.5 * c;
+    /// Sideways tremble while straining under the press.
+    in property <length> nudge-x;
+    /// Eyes screwed shut and a wavy mouth, as when held down.
+    in property <bool> strained;
     in property <bool> swell;
     in property <bool> ambient-active;
     in property <float> ambient-turn;
@@ -58,6 +66,7 @@ export component Blob inherits Rectangle {
     property <float> squish;
     /// Pressed and held: squashes flat and stays there, springs back on release.
     property <bool> held: touch.pressed && root.touchable;
+    property <bool> scrunched: held || strained;
     property <float> press;
     property <bool> hopping;
     property <length> lift;
@@ -111,16 +120,16 @@ export component Blob inherits Rectangle {
     }
 
     // Squish: an even little bounce (both axes), not a stretch. Holding squashes it flat.
-    property <float> sx: s * grow * (1 + 0.2 * c) * (1 + 0.02 * breath - 0.08 * squish + 0.16 * press);
-    property <float> sy: s * grow * (1 - 0.5 * c) * (1 - 0.015 * breath - 0.08 * squish - 0.24 * press);
+    property <float> sx: s * grow * squash-x * (1 + 0.02 * breath - 0.08 * squish + 0.16 * press);
+    property <float> sy: s * grow * squash-y * (1 - 0.015 * breath - 0.08 * squish - 0.24 * press);
     property <float> k: s * grow;
     property <bool> blink;
 
     width: 132px * sx;
     height: 116px * sy;
-    x: cx - self.width / 2;
+    x: cx - self.width / 2 + nudge-x;
     // Breathing and squish keep the bottom on the floor.
-    y: cy - 58px * s * grow * (1 - 0.5 * c) + 116px * s * grow * (1 - 0.5 * c) - self.height + lift;
+    y: cy - 58px * s * grow * squash-y + 116px * s * grow * squash-y - self.height + lift;
 
     // Blink every few seconds (a timer, not a frame loop).
     Timer {
@@ -164,11 +173,11 @@ export component Blob inherits Rectangle {
         running: Fx.rich && root.ambient-active && root.mood == Mood.worried;
         triggered => { root.wob = !root.wob; }
     }
-    // Holding squashes the turning body along the screen, not along its own turn: with
-    // full effects the body keeps its unsquashed size and is scaled after it is rotated.
-    // (CPU drawing doesn't turn it, so its size alone does the squash there.)
-    property <float> hx: Fx.rich ? 1 + 0.16 * press : 1;
-    property <float> hy: Fx.rich ? 1 - 0.24 * press : 1;
+    // Holding or the press squashes the turning body along the screen, not along its own
+    // turn: with full effects the body keeps its unsquashed size and is scaled after it is
+    // rotated. (CPU drawing doesn't turn it, so its size alone does the squash there.)
+    property <float> hx: Fx.rich ? squash-x * (1 + 0.16 * press) : 1;
+    property <float> hy: Fx.rich ? squash-y * (1 - 0.24 * press) : 1;
     body := Rectangle {
         width: root.width / root.hx;
         height: root.height / root.hy;
@@ -194,11 +203,14 @@ export component Blob inherits Rectangle {
         }
     }
 
-    // Face: 52×28 units, follows the pointer a little.
+    // Face: 52×28 units, follows the pointer a little. Pressed flat as a pancake (the
+    // press's finale), it squeezes in with the body, centred.
+    property <float> fit: Math.min(1, 0.8 * root.height / (28px * root.k));
+    property <float> flat: Math.max(0, Math.min(1, (1 - fit) / 0.3));
     face := Rectangle {
         property <float> k: root.k;
         // Rounded-rectangle eyes for most moods.
-        property <bool> plain-eyes: !root.held && root.mood != Mood.busy && root.mood != Mood.happy;
+        property <bool> plain-eyes: !root.scrunched && root.mood != Mood.busy && root.mood != Mood.happy && root.mood != Mood.pop;
         property <float> ew: root.mood == Mood.hungry ? 9 : 8;
         property <float> eh: (root.mood == Mood.hungry ? 15 : root.mood == Mood.worried ? 10 : 13) * (root.blink ? 0.12 : 1);
         property <float> ey: root.mood == Mood.worried ? 3 : 0;
@@ -206,9 +218,13 @@ export component Blob inherits Rectangle {
         property <length> dy: root.look-y * 3px * k;
         animate dx, dy { duration: 140ms; easing: ease-out; }
         x: (parent.width - 52px * k) / 2 + dx;
-        y: parent.height * 0.44 - 4px * k * root.c + 2px * k * root.press + dy;
+        y: (parent.height * 0.44 - 4px * k * root.c + 2px * k * root.press + dy) * (1 - root.flat)
+            + (parent.height - 28px * k) / 2 * root.flat;
         width: 52px * k;
         height: 28px * k;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        transform-scale-x: 1 + 0.3 * root.flat;
+        transform-scale-y: root.fit;
 
         if face.plain-eyes: Rectangle {
             x: 9px * face.k;
@@ -229,57 +245,71 @@ export component Blob inherits Rectangle {
             animate height, y { duration: 70ms; }
         }
 
-        // Held: scrunched > < eyes and a wobbly mouth.
-        if root.held: Mark {
+        // Held (or straining under the press): scrunched > < eyes and a wobbly mouth.
+        if root.scrunched: Mark {
             k: face.k; ux: 8; uy: 3; bw: 10; bh: 9; line: 3;
             commands: "M0 0L10 4.5L0 9";
         }
-        if root.held: Mark {
+        if root.scrunched: Mark {
             k: face.k; ux: 34; uy: 3; bw: 10; bh: 9; line: 3;
             commands: "M10 0L0 4.5L10 9";
         }
-        if root.held: Mark {
+        if root.scrunched: Mark {
             k: face.k; ux: 17; uy: 19; bw: 18; bh: 4; line: 2.4;
             commands: "M0 2C1.5 0 3 0 4.5 2C6 4 7.5 4 9 2C10.5 0 12 0 13.5 2C15 4 16.5 4 18 2";
         }
         // Busy: squinting, more as the press closes.
-        if !root.held && root.mood == Mood.busy: Mark {
+        if !root.scrunched && root.mood == Mood.busy: Mark {
             k: face.k; ux: 8; uy: 4; bw: 11; bh: 3 + root.c * 3; line: 3;
             commands: "M0 0L11 " + (3 + root.c * 3);
         }
-        if !root.held && root.mood == Mood.busy: Mark {
+        if !root.scrunched && root.mood == Mood.busy: Mark {
             k: face.k; ux: 33; uy: 4; bw: 11; bh: 3 + root.c * 3; line: 3;
             commands: "M0 " + (3 + root.c * 3) + "L11 0";
         }
-        if !root.held && root.mood == Mood.busy: Mark {
+        if !root.scrunched && root.mood == Mood.busy: Mark {
             k: face.k; ux: 22.5; uy: 17; bw: 7; bh: 7; line: 2;
             commands: "M0 3.5A3.5 3.5 0 1 0 7 3.5A3.5 3.5 0 1 0 0 3.5Z";
         }
 
         // Happy: arched eyes and a big smile.
-        if !root.held && root.mood == Mood.happy: Mark {
+        if !root.scrunched && root.mood == Mood.happy: Mark {
             k: face.k; ux: 8; uy: 3; bw: 11; bh: 7; line: 2.4;
             commands: "M0 7A5.5 6 0 0 1 11 7";
         }
-        if !root.held && root.mood == Mood.happy: Mark {
+        if !root.scrunched && root.mood == Mood.happy: Mark {
             k: face.k; ux: 33; uy: 3; bw: 11; bh: 7; line: 2.4;
             commands: "M0 7A5.5 6 0 0 1 11 7";
         }
-        if !root.held && root.mood == Mood.happy: Mark {
+        if !root.scrunched && root.mood == Mood.happy: Mark {
             k: face.k; ux: 17; uy: 18; bw: 18; bh: 9; filled: true;
             commands: "M0 0L18 0A9 9 0 0 1 0 0Z";
         }
 
+        // Pop (the press let go): wide round eyes and a little "o".
+        if !root.scrunched && root.mood == Mood.pop: Mark {
+            k: face.k; ux: 7.8; uy: -0.3; bw: 10.4; bh: 12.6; filled: true;
+            commands: "M0 6.3A5.2 6.3 0 1 0 10.4 6.3A5.2 6.3 0 1 0 0 6.3Z";
+        }
+        if !root.scrunched && root.mood == Mood.pop: Mark {
+            k: face.k; ux: 33.8; uy: -0.3; bw: 10.4; bh: 12.6; filled: true;
+            commands: "M0 6.3A5.2 6.3 0 1 0 10.4 6.3A5.2 6.3 0 1 0 0 6.3Z";
+        }
+        if !root.scrunched && root.mood == Mood.pop: Mark {
+            k: face.k; ux: 22.2; uy: 17.2; bw: 7.6; bh: 7.6; line: 2.4;
+            commands: "M0 3.8A3.8 3.8 0 1 0 7.6 3.8A3.8 3.8 0 1 0 0 3.8Z";
+        }
+
         // Mouths for the other moods.
-        if !root.held && root.mood == Mood.idle: Mark {
+        if !root.scrunched && root.mood == Mood.idle: Mark {
             k: face.k; ux: 20; uy: 18; bw: 12; bh: 6;
             commands: "M0 0A6 6 0 0 0 12 0";
         }
-        if !root.held && root.mood == Mood.hungry: Mark {
+        if !root.scrunched && root.mood == Mood.hungry: Mark {
             k: face.k; ux: 19.5; uy: 17; bw: 13; bh: 13; filled: true;
             commands: "M0 6.5A6.5 6.5 0 1 0 13 6.5A6.5 6.5 0 1 0 0 6.5Z";
         }
-        if !root.held && root.mood == Mood.worried: Mark {
+        if !root.scrunched && root.mood == Mood.worried: Mark {
             k: face.k; ux: 20; uy: 21; bw: 12; bh: 5;
             commands: "M0 5A6 5 0 0 1 12 5";
         }
@@ -310,12 +340,10 @@ export component DropZone inherits Rectangle {
     }
 }
 
-/// The hydraulic press. `c` (0…1) is the smoothed squeeze; the plates touch the blob.
-/// `intro` (0…1) brings the heads in from off-screen. Heads are pre-drawn (tools/art.py).
+/// The hydraulic press: two heads `d` above and below the middle (150px: off-screen).
+/// Heads are pre-drawn (tools/art.py).
 export component Press inherits Rectangle {
-    in property <float> c;
-    in property <float> intro;
-    property <length> d: 150px + ((58 * 0.85 * (1 - 0.5 * c) + 1.5) * 1px - 150px) * intro;
+    in property <length> d: 150px;
     clip: true;
     Image {
         x: (parent.width - 124px) / 2;
@@ -332,6 +360,208 @@ export component Press inherits Rectangle {
         height: 252px;
         source: @image-url("press-bottom.png");
         image-fit: fill;
+    }
+}
+
+/// A sweat drop flying off the blob: up and out, falling back, fading. `age` in seconds
+/// (shown 0…0.45); (`ox`, `oy`) is where it leaves the blob.
+component Drop inherits Path {
+    in property <float> age: -1;
+    in property <float> side: 1;
+    in property <length> ox;
+    in property <length> oy;
+    property <float> vy: -(95 - 660 * age);
+    visible: age >= 0 && age < 0.45;
+    x: ox + side * 55px * age - 3.6px;
+    y: oy - (95 * age - 330 * age * age) * 1px - 5px;
+    width: 7.2px;
+    height: 10px;
+    viewbox-width: 10;
+    viewbox-height: 14;
+    commands: "M5 0C5 0 0 6.5 0 9A5 5 0 0 0 10 9C10 6.5 5 0 5 0Z";
+    fill: #78b2ff;
+    opacity: Math.max(0, Math.min(1, (0.45 - age) / 0.15));
+    // The tip trails behind it.
+    transform-origin: { x: self.width / 2, y: self.height * 0.64 };
+    transform-rotation: Math.atan2(-side * 55, vy);
+}
+
+/// Speed lines (and puffs) out of one side of the blob, `u` 0…1 over their life.
+component Burst inherits Rectangle {
+    in property <float> u: -1;
+    in property <float> side: 1;
+    /// The blob's edge on this side, and its middle.
+    in property <length> ex;
+    in property <length> cy;
+    in property <bool> puffs;
+    property <float> e: 1 - Math.pow(1 - Math.max(0, u), 3);
+    property <bool> on: u >= 0 && u < 1;
+    property <float> fade: Math.max(0, 1 - u);
+    // Three lines: the ones on the first hit start near the blob, the slam's further out.
+    property <float> l0: puffs ? 9 + 40 * e : 4 + 26 * e;
+    property <float> sp: puffs ? 0.6 : 0.5;
+    property <float> tl: puffs ? 0.25 : 0.3;
+    property <float> lx: ex / 1px + side * l0;
+    if root.on: Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: parent.width / 1px;
+        viewbox-height: parent.height / 1px;
+        stroke: #7896d2;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        opacity: root.fade;
+        commands: "M" + root.lx + " " + (root.cy / 1px - 11 * (1 + root.sp * root.u))
+            + "L" + (root.lx + root.side * 11 * root.fade) + " " + (root.cy / 1px - 11 * (1 + root.sp * root.u) - 11 * root.tl * root.fade)
+            + "M" + root.lx + " " + root.cy / 1px
+            + "L" + (root.lx + root.side * 16 * root.fade) + " " + root.cy / 1px
+            + "M" + root.lx + " " + (root.cy / 1px + 11 * (1 + root.sp * root.u))
+            + "L" + (root.lx + root.side * 11 * root.fade) + " " + (root.cy / 1px + 11 * (1 + root.sp * root.u) + 11 * root.tl * root.fade);
+    }
+    for i in (root.on && root.puffs ? 4 : 0): Rectangle {
+        property <float> r: [5, 7, 4.5, 3.5][i] + 6 * root.e;
+        property <float> dy: [-6, 0, 6, -2][i];
+        x: root.ex + root.side * (5 + 30 * root.e * (0.7 + 0.15 * i)) * 1px - self.r * 1px;
+        y: root.cy + (self.dy * (1 + root.u) - 4 * root.u - self.r) * 1px;
+        width: self.r * 2px;
+        height: self.r * 2px;
+        border-radius: self.r * 1px;
+        background: #ffffffd2;
+        border-width: 1px;
+        border-color: #c4d2ec;
+        opacity: Math.pow(root.fade, 1.5);
+    }
+}
+
+/// The compressing stage. The press closes on the blob as the file shrinks (`progress`),
+/// pumping now and then while the blob strains under it, and when the job is done
+/// (`finish`) it drives on down, flattens the blob in one go, holds it and lets go: the
+/// blob pops up tall and wobbles back to round (the tray icon's squash).
+/// The fast moves (the press arriving, the finale) are animations. The rest steps on a
+/// 30 Hz timer that runs only while the panel is open, so a long compress never redraws
+/// at the display's refresh rate. Without full effects the press just follows `progress`.
+export component Squeeze inherits Rectangle {
+    in property <float> progress;
+    in property <bool> finish;
+    in property <bool> active: true;
+    /// The idle blob's slow turn, held still here: the result's blob carries on from it.
+    in property <float> ambient-turn;
+
+    // Arriving, on one clock (ms): the heads come in faster and faster and hit the blob
+    // (400 ms), which squashes and springs back (600 ms).
+    property <bool> started;
+    Timer {
+        interval: 16ms;
+        running: !root.started;
+        triggered => { root.started = true; }
+    }
+    property <float> arrive: started ? 1 : 0;
+    animate arrive { duration: 1000ms; }
+    property <float> ta: arrive * 1000;
+    property <float> intro: ta >= 400 ? 1 : Math.pow(ta / 400, 3);
+    property <float> tc: (ta - 400) / 1000;
+    property <float> hit: !Fx.rich || tc < 0 ? 0
+        : tc < 0.07 ? 0.16 * (1 - Math.pow(1 - tc / 0.07, 3))
+        : 0.16 * Math.exp(-5.5 * (tc - 0.07)) * Math.cos((tc - 0.07) * 2.2 * 360deg) * (1 - Math.pow((tc - 0.07) / 0.53, 4));
+
+    // The 30 Hz steps: pumps, tremble, sweat.
+    property <int> tick;
+    Timer {
+        interval: 33ms;
+        running: Fx.rich && root.active;
+        triggered => { root.tick += 1; }
+    }
+    property <float> sec: tick * 0.033;
+    // Every 1.5 s the press gives an extra push: in quickly, springing back.
+    property <bool> pumping: Fx.rich && !finish && sec >= 1.35;
+    property <float> tp: Math.mod(sec - 1.35, 1.5);
+    property <int> pump-n: Math.floor((sec - 1.35) / 1.5);
+    property <float> pu: tp - 0.09;
+    property <float> pump: !pumping ? 0 : tp < 0.09 ? Math.pow(tp / 0.09, 3) : Math.exp(-6 * pu) * Math.cos(pu * 2 * 360deg);
+    property <float> jig: !pumping || pu <= 0 ? 0 : 0.05 * Math.exp(-5 * pu) * Math.sin(pu * 3 * 360deg);
+    // A fine shake, stronger as it gets flatter (alternating each step: a tremble).
+    property <float> strain: progress >= 0.99 ? 1 : Math.max(0, Math.min(1, (progress - 0.55) / 0.45));
+    property <length> tremble: (Math.mod(tick, 2) == 0 ? -0.55px : 0.55px) * (0.6 + 0.4 * Math.sin(tick * 2.3rad));
+
+    // The finale (s since done): on down to flat (110 ms), splat and hold (300 ms), let go.
+    property <float> fin: finish && Fx.rich ? 1 : 0;
+    animate fin { duration: 1200ms; }
+    property <bool> finale: fin > 0;
+    property <float> f: fin * 1.2;
+    property <float> st: f - 0.11;
+    property <float> lt: f - 0.41;
+    property <float> wu: Math.max(0, Math.min(1, (lt - 0.13) / 0.62));
+    property <float> squeeze: progress + 0.12 * pump + hit;
+    property <float> sy: !finale ? 1 - 0.5 * squeeze
+        : f < 0.11 ? 0.5 - 0.39 * Math.pow(f / 0.11, 3)
+        : f < 0.41 ? 0.125 - 0.015 * Math.exp(-st / 0.05) * Math.cos(st * 5 * 360deg) + (f >= 0.21 ? tremble / 1px * 0.009 : 0)
+        : lt < 0.13 ? 0.125 + 1.195 * (1 - Math.pow(1 - lt / 0.13, 3))
+        : 1 + 0.32 * Math.exp(-4.5 * wu) * Math.cos(wu * 1.6 * 360deg) * (1 - Math.pow(wu, 4));
+    property <float> splat: finale && f >= 0.11 && f < 0.41 ? 0.06 * Math.exp(-st / 0.08) * Math.cos(st * 3.5 * 360deg) : 0;
+    // Wider as it flattens: the usual squash to half height, then a pancake past the plates.
+    property <float> sx: (sy >= 1 ? 1 / Math.pow(sy, 0.7) : sy >= 0.5 ? Math.pow(sy, -0.25) : 1.1892 * Math.pow(sy / 0.5, -0.24))
+        * (1 + jig + splat);
+    property <length> shake: finale && f >= 0.11 && f < 0.41 ? 3px * Math.exp(-st / 0.06) * Math.sin(st * 17 * 360deg) : 0;
+    property <length> flat-d: 58px * 0.85 * 0.125 + 1.5px;
+    property <length> d: finale && f >= 0.41 ? flat-d + (160px - flat-d) * (1 - Math.pow(1 - Math.min(1, lt / 0.3), 3))
+        : 150px + (58px * 0.85 * sy + 1.5px - 150px) * intro;
+    property <length> cy: self.height / 2;
+    property <length> bw: 132px * 0.85 * sx;
+    property <length> bh: 116px * 0.85 * sy;
+
+    Blob {
+        mood: root.ta < 400 ? Mood.worried : root.finale && root.f >= 0.41 ? (root.lt < 0.34 ? Mood.pop : Mood.happy) : Mood.busy;
+        strained: Fx.rich && self.mood == Mood.busy
+            && (root.finale || root.progress > 0.62 || (root.pumping && root.tp < 0.32) || (root.tc >= 0 && root.tc < 0.3));
+        s: 0.85;
+        c: root.finale ? (root.f < 0.41 ? 1 : 0) : Math.min(1, root.squeeze);
+        squash-x: root.sx;
+        squash-y: root.sy;
+        nudge-x: !Fx.rich || root.ta < 400 ? 0
+            : root.finale ? (root.f >= 0.21 && root.f < 0.41 ? 1.8 * root.tremble : 0)
+            : root.strain * root.tremble;
+        look-y: root.ta < 400 ? -Math.min(1, (root.ta + 100) / 250) : 0;
+        ambient-turn: root.ambient-turn;
+        touchable: false;
+        cx: parent.width / 2;
+        cy: root.cy + root.shake;
+    }
+    Drop {
+        age: root.pumping && root.progress >= 0.3 ? root.tp - 0.06 : -1;
+        side: Math.mod(root.pump-n, 2) == 1 ? -1 : 1;
+        ox: parent.width / 2 + self.side * root.bw * 0.42;
+        oy: root.cy - root.bh / 2;
+    }
+    // Two fly off as it's flattened, from the pancake's edges.
+    for sgn in [-1, 1]: Drop {
+        age: root.finale ? root.f - (sgn < 0 ? 0.15 : 0.27) : -1;
+        side: sgn;
+        ox: parent.width / 2 + sgn * 132px * 0.85 * 1.658 * 0.42;
+        oy: root.cy - 116px * 0.85 * 0.125 / 2;
+    }
+    Press {
+        y: root.shake;
+        width: parent.width;
+        height: parent.height;
+        d: root.d;
+    }
+    // Speed lines when the press first hits; lines and puffs when it slams.
+    for sgn in [-1, 1]: Burst {
+        width: parent.width;
+        height: parent.height;
+        u: Fx.rich && root.tc >= 0 ? root.tc / 0.32 : -1;
+        side: sgn;
+        ex: parent.width / 2 + sgn * (root.bw / 2 + 6px);
+        cy: root.cy;
+    }
+    for sgn in [-1, 1]: Burst {
+        width: parent.width;
+        height: parent.height;
+        u: root.finale && root.f >= 0.11 ? root.st / 0.45 : -1;
+        side: sgn;
+        puffs: true;
+        ex: parent.width / 2 + sgn * (root.bw / 2 + 2px);
+        cy: root.cy + root.shake;
     }
 }
 

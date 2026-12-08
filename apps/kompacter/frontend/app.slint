@@ -7,7 +7,7 @@
 
 import { Theme, Fx, Icon, AppLogo, Btn, IconBtn, Kbd, Switch, Seg, Appear, Tip, Dropdown } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Mood, Blob, DropZone, Press, Sparks } from "stage.slint";
+import { Mood, Blob, DropZone, Squeeze, Sparks } from "stage.slint";
 import { Prefs, SettingsView, PresetItem } from "settings.slint";
 import { FeatureDemo } from "demo.slint";
 import { CompressionPreference } from "compression-preference.slint";
@@ -136,22 +136,43 @@ export component AppWindow inherits Window {
     /// Window content height (Rust delays shrinking until the card has folded in).
     in property <length> win-h: 472px;
     in property <float> progress;
-    /// Smoothed squeeze and press intro, driven by Rust each frame while compressing.
+    /// The squeeze (the compress's progress), set by Rust as it moves.
     in property <float> squeeze;
+    /// The compress is done and worked: the press flattens the blob and lets go before
+    /// the result shows (see `Squeeze`).
+    in property <bool> finish;
     // Smoothed here at 30 Hz, so the press and the % glide without redrawing at the
-    // display's refresh rate (144 Hz and more) for the whole compress. A drop (the reset
-    // when the press is out of sight) is immediate.
+    // display's refresh rate (144 Hz and more) for the whole compress. With full effects
+    // a critically damped spring carries it on between progress updates instead of
+    // stopping at each. A drop (the reset when the press is out of sight) is immediate.
     property <float> shown;
+    property <float> shown-v;
     Timer {
         interval: 33ms;
         running: root.shown != root.squeeze;
         triggered => {
             let d = root.squeeze - root.shown;
-            root.shown = d < 0.002 ? root.squeeze : root.shown + Math.max(d * 0.2, Math.min(d, 0.004));
+            if (!Fx.rich || d < 0) {
+                root.shown = d < 0.002 ? root.squeeze : root.shown + Math.max(d * 0.2, Math.min(d, 0.004));
+            } else {
+                root.shown-v += (25 * d - 10 * root.shown-v) * 0.033;
+                let next = root.shown + root.shown-v * 0.033;
+                if (next >= root.squeeze || (d < 0.0005 && root.shown-v < 0.01)) {
+                    root.shown = root.squeeze;
+                    root.shown-v = 0;
+                } else {
+                    root.shown = next;
+                }
+            }
         }
     }
-    property <float> intro: root.view == View.busy ? 1 : 0;
-    animate intro { duration: 550ms; easing: ease-out; }
+    // Done: the count jumps to 100 % as the press comes down.
+    changed finish => {
+        if (self.finish) {
+            self.shown = self.squeeze;
+            self.shown-v = 0;
+        }
+    }
     in property <float> look-x;
     in property <float> look-y;
     in property <int> hop;
@@ -330,9 +351,11 @@ export component AppWindow inherits Window {
     // The blob's size and its lift above the drop hint ease along with the stage, on the
     // same clock as the stage's height. Bound directly they jumped in one frame while
     // everything around them was still gliding.
-    property <float> blob-s: stage-lg ? 1 : 0.62;
+    // After the press lets go, the result's blob carries on from the busy one's size and
+    // place (it's out of sight until then).
+    property <float> blob-s: stage-lg ? 1 : view == View.busy && finish ? 0.85 : 0.62;
     animate blob-s { duration: Fx.rich ? 300ms : 0ms; easing: ease-out-back; }
-    property <length> blob-lift: view == View.idle ? 40px : 0px;
+    property <length> blob-lift: view == View.idle ? 40px : view == View.busy && finish ? 30px : 0px;
     animate blob-lift { duration: Fx.rich ? 300ms : 0ms; easing: ease-out; }
 
     property <bool> track-eyes: (stage-lg || stage-md) && !stage-hidden;
@@ -670,19 +693,13 @@ export component AppWindow inherits Window {
                 y: 50px;
                 width: 360px;
                 height: 252px;
-                Blob {
-                    mood: Mood.busy;
-                    s: 0.85;
-                    c: root.shown;
-                    touchable: false;
-                    cx: parent.width / 2;
-                    cy: parent.height / 2;
-                }
-                Press {
+                Squeeze {
                     width: parent.width;
                     height: parent.height;
-                    c: root.shown;
-                    intro: root.intro;
+                    progress: root.shown;
+                    finish: root.finish;
+                    active: root.opened;
+                    ambient-turn: root.ambient-turn;
                 }
             }
 
@@ -2135,6 +2152,10 @@ export component AppWindow inherits Window {
                     alignment: center;
                     Btn {
                         text: "Cancel";
+                        // Nothing left to cancel once it's done.
+                        enabled: !root.finish;
+                        opacity: root.finish ? 0 : 1;
+                        animate opacity { duration: 150ms; }
                         clicked => { root.cancel(); }
                     }
                 }

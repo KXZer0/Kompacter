@@ -9,7 +9,8 @@ use super::{output, with_app, App};
 
 pub(super) fn attach(app: &Rc<App>) {
     let ui = app.ui();
-    ui.set_resident_controls(true);
+    // Hide and Quit in the panel, for desktops without a tray (Windows has neither).
+    ui.set_resident_controls(!crate::platform::demo_windows());
     let weak = Rc::downgrade(app);
     ui.on_hide_resident(move || {
         if let Some(app) = weak.upgrade() {
