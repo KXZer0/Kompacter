@@ -17,6 +17,12 @@ use crate::platform as sys;
 use super::format::{bytes, file_name};
 use super::{format, kind_name, output, run, App, Current};
 
+/// How long the press's finale plays before the result shows (`Squeeze` in stage.slint:
+/// flat at 110 ms, lets go at 410 ms, the blob about round again by 960 ms).
+const FINALE: Duration = Duration::from_millis(960);
+/// Without the finale: the press finishes closing.
+const CLOSE: Duration = Duration::from_millis(420);
+
 impl App {
     /// Read an incoming file and show its size and compression options.
     pub fn open(self: &Rc<Self>, path: PathBuf) {
@@ -237,6 +243,9 @@ impl App {
                 ui.set_progress(1.0);
                 ui.set_squeeze(1.0);
                 let ok = !made.is_empty();
+                // It worked: the press flattens the blob and lets go before the result.
+                let finale = ok && app.rich;
+                ui.set_finish(finale);
                 let title = match (ok, copied) {
                     (false, _) => "Still too big".to_string(),
                     (true, true) => format!("Copied {} files", made.len()),
@@ -250,7 +259,8 @@ impl App {
                     format!("Each under {}", bytes(target))
                 };
                 let weak = Rc::downgrade(&app);
-                slint::Timer::single_shot(Duration::from_millis(420), move || {
+                let delay = if finale { FINALE } else { CLOSE };
+                slint::Timer::single_shot(delay, move || {
                     let Some(app) = weak.upgrade() else { return };
                     app.started.set(None);
                     let ui = app.ui();
@@ -518,10 +528,17 @@ impl App {
                         let ui = app.ui();
                         ui.set_progress(1.0);
                         ui.set_squeeze(1.0);
-                        // Let the press finish its squeeze before the result appears.
+                        // Let the press finish before the result appears: when it worked,
+                        // it flattens the blob and lets go.
+                        let finale = !quick && out.fits && app.rich;
+                        ui.set_finish(finale);
                         let weak = Rc::downgrade(&app);
-                        let delay = if quick { 0 } else { 420 };
-                        slint::Timer::single_shot(Duration::from_millis(delay), move || {
+                        let delay = match (quick, finale) {
+                            (true, _) => Duration::ZERO,
+                            (false, true) => FINALE,
+                            (false, false) => CLOSE,
+                        };
+                        slint::Timer::single_shot(delay, move || {
                             if let Some(app) = weak.upgrade() {
                                 app.done(out, copied, height, mode);
                             }

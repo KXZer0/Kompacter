@@ -272,16 +272,22 @@ class Recorder:
             self.wait(gap)
 
     def until_output(self, timeout=600, fps=4):
-        """Time-lapse until the result file appears (compose speeds this part up)."""
+        """Time-lapse until the result file appears (compose speeds this part up). It
+        looks between frames too, so the press's finale is recorded in real time from
+        its start."""
+        def done():
+            # A result exists and ffmpeg has finished (it writes the file as it goes).
+            made = os.path.isdir(OUTPUT_DIR) and any(".kompacter." in n for n in os.listdir(OUTPUT_DIR))
+            return made and subprocess.run(["pgrep", "-x", "ffmpeg"], capture_output=True).returncode != 0
         self.lapse = True
         start = self.t()
         while self.t() - start < timeout:
             self.frame()
-            # Done: a result exists and ffmpeg has finished (it writes the file as it goes).
-            made = os.path.isdir(OUTPUT_DIR) and any(".kompacter." in n for n in os.listdir(OUTPUT_DIR))
-            if made and subprocess.run(["pgrep", "-x", "ffmpeg"], capture_output=True).returncode != 0:
+            next_frame = self.t() + 1 / fps
+            while self.t() < next_frame and not done():
+                time.sleep(0.03)
+            if done():
                 break
-            time.sleep(1 / fps)
         self.lapse = False
 
     def finish(self):

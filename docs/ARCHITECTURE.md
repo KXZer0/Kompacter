@@ -26,7 +26,8 @@
 - The blob body, its gloss and the press heads use pre-drawn images
   (`tools/art.py` makes `frontend/*.png`).
 - UI files: `frontend/app.slint` (window, screens), `frontend/settings.slint` (Settings screen and the
-  `Prefs` global it reads and calls), `frontend/stage.slint` (blob, press), `frontend/theme.slint`
+  `Prefs` global it reads and calls), `frontend/stage.slint` (blob, press, and `Squeeze`, the
+  compressing stage), `frontend/theme.slint`
   (colors, buttons, dropdown, switch), `frontend/demo.slint` (the small looping scenes that show
   the three automatic features, in the first-run steps and Settings' hover previews).
 - `frontend/icons.slint` stores the chat app logos as SVG paths. `AppLogo` in
@@ -35,6 +36,11 @@
   `src/app/flow.rs` handles file ingestion and compression, `src/app/trim.rs` handles the
   trimmer and live estimates, and `src/app/quick.rs` and `src/app/watch.rs` handle the quick bar
   and background watches. `src/frontend/motion.rs` owns flyout and stage animation.
+- Compressing: the press closes with the progress (a spring carries it between updates,
+  with a push every 1.5 s), stepping on a 30 Hz timer only while the panel is open. When the
+  job worked, Rust sets `finish`: the press drives on and flattens the blob, lets go, and the
+  blob pops back to round; the result shows after it (`FINALE` in `flow.rs`). Without full
+  effects the press just follows the progress.
 - Quick bar: a 136 px view on top of the normal flow. While it shows, `set_view` turns
   Reading / Big / Busy / Done / Error into its states, so the flow code is the same.
 - Paste guard: a low-level keyboard hook (only while the setting is on) sees Ctrl+V in a
