@@ -399,11 +399,19 @@ impl App {
             _ => 0,
         });
         prefs.set_output_dir(s.output_dir.as_str().into());
-        prefs.set_windows_integration(cfg!(windows));
+        let windows = cfg!(windows) || sys::demo_windows();
+        prefs.set_windows_integration(windows);
         prefs.set_replace_available(sys::CAPABILITIES.trash);
-        prefs.set_trash_name(sys::TRASH_NAME.into());
+        prefs.set_trash_name(
+            if windows {
+                "Recycle Bin"
+            } else {
+                sys::TRASH_NAME
+            }
+            .into(),
+        );
         prefs.set_gpu(s.gpu);
-        prefs.set_gpu_drawing_available(cfg!(windows));
+        prefs.set_gpu_drawing_available(windows);
         prefs.set_gpu_drawing(s.gpu_drawing());
         prefs.set_gpu_drawing_running(self.gpu_drawing);
         prefs.set_auto_update(s.auto_update);
@@ -411,8 +419,15 @@ impl App {
         prefs.set_app_version(update::VERSION.unwrap_or("").into());
         ui.set_app_version(update::VERSION.unwrap_or("").into());
         prefs.set_auto_hide(s.auto_hide);
-        prefs.set_start_available(sys::start_with_system_supported());
-        prefs.set_start_label(sys::START_WITH_SYSTEM_NAME.into());
+        prefs.set_start_available(windows || sys::start_with_system_supported());
+        prefs.set_start_label(
+            if windows {
+                "Start with Windows"
+            } else {
+                sys::START_WITH_SYSTEM_NAME
+            }
+            .into(),
+        );
         prefs.set_start_with_windows(s.start_with_windows);
         prefs.set_explorer_menu(s.explorer_menu);
         prefs.set_compression_preference(choice_index(

@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/media/banner.gif" alt="Kompacter: the press squeezes the blob" width="100%"></p>
+<p align="center"><img src="docs/media/banner.gif" alt="Kompacter: the press slams the blob flat, lets go, and the blob pops back up and cheers" width="100%"></p>
 
 <h1 align="center">Kompacter</h1>
 
@@ -50,7 +50,7 @@ Until the macOS builds are notarized, macOS blocks the first start: right-click 
 
 **Drop a file, press Compress, paste.** It picks the resolution and bitrate that fit, and the result is already on your clipboard.
 
-<p align="center"><img src="docs/media/compress.gif" alt="Dragging a 61 MB video onto Kompacter and compressing it under Discord's 20 MB limit" width="720"></p>
+<p align="center"><img src="docs/media/compress.gif" alt="Dragging a 60 MB video onto Kompacter and compressing it under Discord's 20 MB limit" width="720"></p>
 
 **Trim first.** Drag the handles and the size and quality update as you go; keep quality, fit the limit, or make a GIF.
 
@@ -60,9 +60,9 @@ Until the macOS builds are notarized, macOS blocks the first start: right-click 
 
 <p align="center"><img src="docs/media/folder.gif" alt="Dropping a folder of clips and photos: each file shows its before and after size, then it's compressed and zipped" width="720"></p>
 
-**Settings.** Pick the limit (Discord, Nitro, email, custom), the look, where results go, a compression preference (Compatibility, Balanced or Quality) with optional per-format overrides, and what Kompacter may do on its own. Hover a feature to see it in action.
+**Settings.** Pick the limit (Discord, Nitro, Slack, WhatsApp, Telegram, Signal, email, custom), the look, where results go, a compression preference (Compatibility, Balanced or Quality) with optional per-format overrides, and what Kompacter may do on its own. Hover a feature to see it in action.
 
-<p align="center"><img src="docs/media/settings.gif" alt="Kompacter's Settings: choosing a target size and hovering the automatic features to preview them" width="720"></p>
+<p align="center"><img src="docs/media/settings.gif" alt="Kompacter's Settings: choosing Slack's limit, sliding the compression preference from Balanced to Quality and Compatibility, and hovering the automatic features to preview them" width="720"></p>
 
 **Where it lives.** On Windows it sits in the tray and opens right beside its icon, wherever the taskbar is (bottom, top or either side). On Linux it opens right beside the tray icon. On macOS it opens right above its Dock icon, and you can drop files on that icon.
 

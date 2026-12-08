@@ -176,6 +176,13 @@ pub const START_WITH_SYSTEM_NAME: &str = if cfg!(windows) {
     "Start with the system"
 };
 
+/// Dev builds only: `KOMPACTER_DEMO_WINDOWS` gives Settings the rows and wording Windows
+/// has, for the README demos (recorded on Linux, shown on a Windows-like desktop).
+pub fn demo_windows() -> bool {
+    cfg!(all(debug_assertions, not(windows)))
+        && std::env::var_os("KOMPACTER_DEMO_WINDOWS").is_some()
+}
+
 /// Play a preview against the sound device's sample clock. If audio is
 /// unavailable, start a monotonic clock when video has its first frame.
 pub fn play_preview(

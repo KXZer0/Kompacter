@@ -61,11 +61,13 @@
   `KOMPACTER_QUICK=<file>` opens it in the quick bar (add `KOMPACTER_GUARD=1` for the
   paste guard's bar). `KOMPACTER_DROP=<file>@<seconds>` acts out a drop at that time, and
   `KOMPACTER_DEMO_COPY=1` reports a successful copy in the isolated Linux README recorder.
-  Release builds use the desktop file clipboard.
-- README media: `tools/media/banner.py` draws the banner from the app's art;
-  `tools/media/record.py` drives the debug build on a virtual display (Xvfb) with real
-  clicks and saves each frame with its alpha; `tools/media/compose.py` puts the frames on a
-  made-up desktop with a cursor and writes `docs/media/*.gif`.
+  Release builds use the desktop file clipboard. `KOMPACTER_DEMO_WINDOWS=1` gives Settings
+  the rows and wording Windows has, so the Linux recording matches the Windows-like desktop.
+- README media: `tools/media/banner.py` draws the banner from the app's art (the same
+  squash the compressing tray icon plays); `tools/media/record.py` drives an optimized dev
+  build on a virtual display (Xvfb) with real clicks and saves each frame with its alpha;
+  `tools/media/compose.py` puts the frames on a made-up desktop with a cursor and writes
+  `docs/media/*.gif`.
 
 ### Keeping it light
 
