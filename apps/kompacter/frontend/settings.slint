@@ -358,6 +358,9 @@ export component SettingsView inherits Rectangle {
         y: 54px;
         width: 360px;
         height: 546px;
+        // A mouse drag on the list scrolls it, except on the compression slider: there the
+        // drag is the slider's, even when it wanders up or down a little.
+        mouse-drag-pan-enabled: !preference.hot;
         changed content-y => {
             root.preview-reset();
             ScrollState.moving = true;
@@ -546,7 +549,7 @@ export component SettingsView inherits Rectangle {
                     padding-right: 14px;
                     padding-top: 14px;
                     padding-bottom: 12px;
-                    CompressionPreference {
+                    preference := CompressionPreference {
                         index: Prefs.compression-preference;
                         picked(i) => { Prefs.set-compression-preference(i); }
                         escaped => { root.close-settings(); }

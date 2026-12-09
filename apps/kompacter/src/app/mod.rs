@@ -2026,6 +2026,104 @@ mod tests {
         assert_eq!(ui.get_view(), View::Big);
         assert_eq!(*app.batch.borrow(), replacements);
     }
+    // Compiled like the app's own UI (build.rs sets no Slint edition), whose warning
+    // about that the macro raises as a deprecation.
+    #[allow(deprecated)]
+    mod harness {
+        slint::slint! {
+        import { CompressionPreference } from "frontend/compression-preference.slint";
+
+        // The compression slider in a scrolling list, held the way Settings holds it.
+        export component SliderInList inherits Window {
+            width: 360px;
+            height: 300px;
+            out property <length> scrolled: list.content-y;
+            in-out property <int> picked: 1;
+            list := Flickable {
+                mouse-drag-pan-enabled: !slider.hot;
+                VerticalLayout {
+                    padding: 20px;
+                    Rectangle { height: 80px; }
+                    slider := CompressionPreference {
+                        index: root.picked;
+                        picked(i) => { root.picked = i; }
+                    }
+                    Rectangle { height: 900px; }
+                }
+            }
+        }
+        }
+    }
+    use harness::SliderInList;
+
+    fn slider_in_list() -> SliderInList {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = SliderInList::new().unwrap();
+        ui.show().unwrap();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+        ui
+    }
+
+    /// Press at `from`, move by each offset 30 ms apart, let go, and let it settle.
+    fn drag(window: &slint::Window, from: (f32, f32), moves: &[(f32, f32)]) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::LogicalPosition;
+
+        let from = LogicalPosition::new(from.0, from.1);
+        window.dispatch_event(WindowEvent::PointerMoved { position: from });
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: from,
+            button: PointerEventButton::Left,
+        });
+        let mut at = from;
+        for (dx, dy) in moves {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(30));
+            at = LogicalPosition::new(from.x + dx, from.y + dy);
+            window.dispatch_event(WindowEvent::PointerMoved { position: at });
+        }
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: at,
+            button: PointerEventButton::Left,
+        });
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(600));
+    }
+
+    // The slider is 320 px wide at (20, 100): its middle stop's knob is at (180, 115).
+    const KNOB: (f32, f32) = (180.0, 115.0);
+
+    #[test]
+    fn a_sideways_drag_on_the_slider_moves_it_and_not_the_list() {
+        let ui = slider_in_list();
+        // Sideways, wandering down more than the list's 8 px drag threshold on the way.
+        drag(
+            ui.window(),
+            KNOB,
+            &[(20.0, 6.0), (60.0, 12.0), (100.0, 16.0), (150.0, 18.0)],
+        );
+        assert_eq!(ui.get_picked(), 2);
+        assert_eq!(ui.get_scrolled(), 0.0, "the list scrolled");
+
+        drag(
+            ui.window(),
+            (330.0, 115.0),
+            &[(-60.0, -10.0), (-180.0, -14.0), (-300.0, -12.0)],
+        );
+        assert_eq!(ui.get_picked(), 0);
+        assert_eq!(ui.get_scrolled(), 0.0, "the list scrolled");
+    }
+
+    #[test]
+    fn a_mouse_drag_beside_the_slider_still_scrolls_the_list() {
+        let ui = slider_in_list();
+        drag(
+            ui.window(),
+            (180.0, 250.0),
+            &[(0.0, -20.0), (0.0, -60.0), (0.0, -100.0)],
+        );
+        assert!(ui.get_scrolled() < -50.0, "the list didn't follow the drag");
+        assert_eq!(ui.get_picked(), 1);
+    }
+
     #[test]
     fn nothing_comes_in_while_an_update_downloads() {
         i_slint_backend_testing::init_no_event_loop();
