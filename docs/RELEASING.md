@@ -19,12 +19,12 @@ Every download is built by GitHub Actions; nobody has to build from source.
 
 3. Once it's published (drafts don't count; pre-releases only for users who turned on "Use
    pre-release versions"), installed copies find it within a day and show "Update available".
-   Nothing installs until the user presses Update:
-   - Windows downloads the installer in the background, checks its SHA-256, and runs it when
-     the user presses Update (Kompacter restarts).
+   Nothing is downloaded or installed until the user presses Update. Then the window shows
+   only the download's progress (Kompacter takes no files meanwhile), and:
+   - Windows downloads the installer, checks its SHA-256 and runs it (Kompacter restarts).
    - The Linux AppImage downloads the new `.AppImage`, checks it and replaces itself (same
-     file name) when the user presses Update.
-   - macOS (in Applications or another folder it can write to) downloads the new `.dmg`, checks it and swaps its app bundle in place when the user presses Update, so there is never a second copy. Run from the disk image, Downloads or a read-only folder, and from an older .deb or tarball install, it opens the release page.
+     file name), then starts again.
+   - macOS (in Applications or another folder it can write to) downloads the new `.dmg`, checks it and swaps its app bundle in place, so there is never a second copy. Run from the disk image, Downloads or a read-only folder, and from an older .deb or tarball install, it opens the release page.
 
    The release page only opens when the user clicks the update pill, never on quit.
 

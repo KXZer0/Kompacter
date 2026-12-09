@@ -14,7 +14,7 @@ import { CompressionPreference } from "compression-preference.slint";
 
 export { Theme, Fx, Prefs, PresetItem }
 
-export enum View { idle, reading, big, trim, busy, done, error, settings, quick, welcome, news, update }
+export enum View { idle, reading, big, trim, busy, done, error, settings, quick, welcome, news, update, updating }
 
 /// One line of a before → after list (a folder's tree, or a video's stats).
 export struct DiffRow {
@@ -257,10 +257,12 @@ export component AppWindow inherits Window {
     /// After an update: the version and its few lines of "What's new".
     in property <string> news-version;
     in property <[string]> news-items;
-    /// A newer version is downloaded and checked; installs on restart ("" = none).
+    /// A newer version is out ("" = none). Nothing is downloaded until Update is pressed.
     in property <string> update-version;
-    /// The update's download, 0…1 (1: downloaded and checked, ready to install).
-    in property <float> update-progress: 1;
+    /// The update screen: its download, 0…1 (1: downloaded and checked, restarting).
+    in property <float> update-progress;
+    /// The update screen: the download failed (Try again or Not now).
+    in property <bool> update-failed;
     /// Update replaces Kompacter itself (false: it opens the download page).
     in property <bool> update-installs: true;
     /// This build's version ("" for development builds).
@@ -313,7 +315,10 @@ export component AppWindow inherits Window {
     callback news-done();
     /// The "Update available" screen's ✕: not now.
     callback update-dismiss();
+    /// Update pressed: download it on the update screen, then restart with it.
     callback restart-to-update();
+    /// "Not now" after the update's download failed.
+    callback update-cancel();
 
     property <length> inset: Fx.glass ? 12px : 0;
     property <length> full-h: view == View.trim ? 624px : view == View.settings ? 600px : view == View.quick ? (guard ? 168px : 136px) : 472px;
@@ -474,7 +479,7 @@ export component AppWindow inherits Window {
             height: root.full-h;
 
             // ── Header ──
-            if root.view != View.settings && root.view != View.trim && root.view != View.quick && root.view != View.welcome && root.view != View.news && root.view != View.update: Rectangle {
+            if root.view != View.settings && root.view != View.trim && root.view != View.quick && root.view != View.welcome && root.view != View.news && root.view != View.update && root.view != View.updating: Rectangle {
                 x: 16px;
                 y: 14px;
                 width: pill-row.preferred-width;
@@ -512,7 +517,7 @@ export component AppWindow inherits Window {
                     clicked => { menu.show(); }
                 }
             }
-            if root.view != View.settings && root.view != View.trim && root.view != View.quick && root.view != View.welcome && root.view != View.news && root.view != View.update: IconBtn {
+            if root.view != View.settings && root.view != View.trim && root.view != View.quick && root.view != View.welcome && root.view != View.news && root.view != View.update && root.view != View.updating: IconBtn {
                 x: parent.width - 14px - self.width - (root.resident-controls ? 64px : 0px);
                 y: 13px;
                 icon: Icons.gear;
@@ -521,7 +526,7 @@ export component AppWindow inherits Window {
                 enabled: root.view != View.busy;
                 clicked => { root.open-settings(); }
             }
-            if root.resident-controls && root.view != View.settings && root.view != View.trim && root.view != View.quick && root.view != View.update: IconBtn {
+            if root.resident-controls && root.view != View.settings && root.view != View.trim && root.view != View.quick && root.view != View.update && root.view != View.updating: IconBtn {
                 x: parent.width - 46px - self.width;
                 y: 13px;
                 icon: "M6 12h12";
@@ -529,7 +534,7 @@ export component AppWindow inherits Window {
                 tip-below: true;
                 clicked => { root.hide-resident(); }
             }
-            if root.resident-controls && root.view != View.settings && root.view != View.trim && root.view != View.quick && root.view != View.update: IconBtn {
+            if root.resident-controls && root.view != View.settings && root.view != View.trim && root.view != View.quick && root.view != View.update && root.view != View.updating: IconBtn {
                 x: parent.width - 14px - self.width;
                 y: 13px;
                 icon: "M12 3v8M7 5.6a8 8 0 1 0 10 0";
@@ -729,9 +734,9 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // A newer version: an accent pill under the buttons. While it downloads, a ring
-            // fills around the icon; once it's checked and ready, the circle fills in, its
-            // ring pulses (on the blob's ambient clock, no extra timer) and it says Restart.
+            // A newer version: an accent pill under the buttons, its circle's ring pulsing
+            // (on the blob's ambient clock, no extra timer). Pressing it updates: the
+            // download runs on the update screen, then Kompacter restarts.
             if root.view == View.idle && root.update-version != "" && !root.tray-tip && !root.dragging: Appear {
                 x: 20px;
                 y: 433px;
@@ -740,17 +745,15 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     alignment: center;
                     upd := Rectangle {
-                        property <bool> ready: root.update-progress >= 1;
-                        property <float> p: Math.clamp(root.update-progress, 0, 0.999);
-                        property <float> pulse: Fx.rich && self.ready ? Math.mod(root.ambient-turn * 12, 1) : 0;
+                        property <float> pulse: Fx.rich ? Math.mod(root.ambient-turn * 12, 1) : 0;
                         width: upd-row.preferred-width;
                         height: 32px;
                         border-radius: 16px;
-                        background: upd-ta.has-hover && self.ready ? Theme.accent-soft.darker(0.08) : Theme.accent-soft;
+                        background: upd-ta.has-hover ? Theme.accent-soft.darker(0.08) : Theme.accent-soft;
                         animate background { duration: 120ms; }
                         border-width: 1px;
                         border-color: Theme.accent-text.transparentize(0.6);
-                        transform-scale: upd-ta.pressed && self.ready ? 0.96 : 1;
+                        transform-scale: upd-ta.pressed ? 0.96 : 1;
                         animate transform-scale { duration: 220ms; easing: ease-out-back; }
                         upd-row := HorizontalLayout {
                             padding-left: 5px;
@@ -761,54 +764,35 @@ export component AppWindow inherits Window {
                                 width: 24px;
                                 height: 24px;
                                 y: (parent.height - self.height) / 2;
-                                // Ready: a pulse ring that grows and fades, again and again.
-                                if Fx.rich && upd.ready: Rectangle {
+                                // A pulse ring that grows and fades, again and again.
+                                if Fx.rich: Rectangle {
                                     border-radius: self.width / 2;
                                     border-width: 2px;
                                     border-color: Theme.accent;
                                     transform-scale: 1 + 0.6 * upd.pulse;
                                     opacity: 0.55 * (1 - upd.pulse);
                                 }
-                                // Downloading: a faint track and the part that's done.
-                                if !upd.ready: Rectangle {
-                                    border-radius: self.width / 2;
-                                    border-width: 2.4px;
-                                    border-color: Theme.accent.transparentize(0.78);
-                                }
-                                if !upd.ready: Path {
-                                    viewbox-width: 24;
-                                    viewbox-height: 24;
-                                    stroke: Theme.accent;
-                                    stroke-width: 2.4px;
-                                    stroke-line-cap: round;
-                                    fill: transparent;
-                                    commands: "M 12 1.2 A 10.8 10.8 0 " + (upd.p > 0.5 ? "1" : "0") + " 1 "
-                                        + (12 + 10.8 * Math.sin(upd.p * 360deg)) + " "
-                                        + (12 - 10.8 * Math.cos(upd.p * 360deg));
-                                }
                                 Rectangle {
                                     border-radius: self.width / 2;
-                                    background: upd.ready ? Theme.accent : transparent;
-                                    animate background { duration: 250ms; }
+                                    background: Theme.accent;
                                     Icon {
                                         d: Icons.download;
-                                        size: upd.ready ? 15px : 13px;
-                                        color: upd.ready ? Theme.on-accent : Theme.accent-text;
+                                        size: 15px;
+                                        color: Theme.on-accent;
                                         x: (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
                                     }
                                 }
                             }
                             Text {
-                                text: upd.ready ? "Update " + root.update-version + " ready"
-                                    : "Downloading " + root.update-version + " · " + Math.round(upd.p * 100) + "%";
+                                text: "Kompacter " + root.update-version + " is out";
                                 font-size: 13px;
                                 font-weight: 650;
                                 color: Theme.label;
                                 vertical-alignment: center;
                             }
-                            if upd.ready: Text {
-                                text: "Restart";
+                            Text {
+                                text: root.update-installs ? "Update" : "Get it";
                                 font-size: 13px;
                                 font-weight: 700;
                                 color: Theme.accent-text;
@@ -816,8 +800,7 @@ export component AppWindow inherits Window {
                             }
                         }
                         upd-ta := TouchArea {
-                            enabled: upd.ready;
-                            mouse-cursor: upd.ready ? pointer : default;
+                            mouse-cursor: pointer;
                             clicked => { root.restart-to-update(); }
                         }
                     }
@@ -1071,8 +1054,8 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // A newer version is ready: shown when the panel opens, like the first-run
-            // screen. Nothing installs until Update is pressed; ✕ (or Escape) is "not now".
+            // A newer version is out: shown when the panel opens, like the first-run
+            // screen. Nothing downloads until Update is pressed; ✕ (or Escape) is "not now".
             if root.view == View.update: Appear {
                 x: 0;
                 y: 0;
@@ -1109,8 +1092,8 @@ export component AppWindow inherits Window {
                     y: 264px;
                     width: parent.width - 48px;
                     text: root.app-version != ""
-                        ? "Kompacter " + root.update-version + " is ready. You have " + root.app-version + "."
-                        : "Kompacter " + root.update-version + " is ready.";
+                        ? "Kompacter " + root.update-version + " is out. You have " + root.app-version + "."
+                        : "Kompacter " + root.update-version + " is out.";
                 }
                 HorizontalLayout {
                     x: 40px;
@@ -1128,8 +1111,103 @@ export component AppWindow inherits Window {
                     x: 24px;
                     y: 424px;
                     width: parent.width - 48px;
-                    text: root.update-installs ? "Kompacter restarts with the new version"
+                    text: root.update-installs ? "Downloads it, then Kompacter restarts with it"
                         : "Opens the download page";
+                    font-size: 12px;
+                    color: Theme.label-2;
+                    horizontal-alignment: center;
+                }
+            }
+
+            // Updating: Kompacter's name and the download's progress, nothing else to
+            // press (files wait until the new version is running). Kompacter restarts
+            // when it's done. A failed download offers Try again or Not now.
+            if root.view == View.updating: Appear {
+                x: 0;
+                y: 0;
+                width: 360px;
+                height: 472px;
+                Rectangle {
+                    y: 36px;
+                    width: parent.width;
+                    height: 170px;
+                    Blob {
+                        mood: root.update-failed ? Mood.worried : Mood.busy;
+                        s: 0.8;
+                        touchable: false;
+                        cx: parent.width / 2;
+                        cy: parent.height / 2;
+                    }
+                }
+                Text {
+                    x: 24px;
+                    y: 222px;
+                    width: parent.width - 48px;
+                    text: "Kompacter";
+                    font-size: 26px;
+                    font-weight: 700;
+                    color: Theme.label;
+                    horizontal-alignment: center;
+                }
+                Sub {
+                    x: 24px;
+                    y: 262px;
+                    width: parent.width - 48px;
+                    text: root.update-failed
+                        ? "The update didn't download. Check your connection and try again."
+                        : root.update-progress >= 1 ? "Restarting with " + root.update-version + "…"
+                        : "Updating to " + root.update-version + "…";
+                }
+                if !root.update-failed: Rectangle {
+                    x: 40px;
+                    y: 318px;
+                    width: parent.width - 80px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Theme.fill;
+                    clip: true;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * Math.clamp(root.update-progress, 0, 1);
+                        border-radius: 4px;
+                        background: Theme.accent;
+                        animate width { duration: Fx.rich ? 300ms : 0ms; easing: ease-out; }
+                    }
+                }
+                if !root.update-failed: Text {
+                    x: 24px;
+                    y: 336px;
+                    width: parent.width - 48px;
+                    text: Math.round(Math.clamp(root.update-progress, 0, 1) * 100) + "%";
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.label-2;
+                    horizontal-alignment: center;
+                }
+                if root.update-failed: HorizontalLayout {
+                    x: 40px;
+                    y: 368px;
+                    width: 280px;
+                    height: 44px;
+                    spacing: 10px;
+                    Btn {
+                        large: true;
+                        plain: true;
+                        text: "Not now";
+                        clicked => { root.update-cancel(); }
+                    }
+                    Btn {
+                        large: true;
+                        primary: true;
+                        text: "Try again";
+                        clicked => { root.restart-to-update(); }
+                    }
+                }
+                Text {
+                    x: 24px;
+                    y: 424px;
+                    width: parent.width - 48px;
+                    text: root.update-failed ? "Kompacter keeps working as it is" : "Kompacter restarts when it's done";
                     font-size: 12px;
                     color: Theme.label-2;
                     horizontal-alignment: center;

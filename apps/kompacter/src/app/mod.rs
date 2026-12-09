@@ -205,12 +205,16 @@ pub struct App {
     pub update_pre: Arc<AtomicBool>,
     /// Wakes the background check now (a setting changed) instead of tomorrow.
     pub update_wake: RefCell<Option<std::sync::mpsc::Sender<()>>>,
-    /// A downloaded, checked update (or a newer release's page). Nothing is installed
-    /// until the user presses Update.
+    /// A newer release. Nothing is downloaded until the user presses Update.
+    pub update_found: RefCell<Option<update::Found>>,
+    /// The update the user pressed Update for, downloaded and checked.
     pub update_ready: RefCell<Option<update::Ready>>,
     /// The "Update available" screen was closed with its ✕ (asks again next start).
     pub update_dismissed: Cell<bool>,
-    /// The user pressed Update: install as Kompacter quits.
+    /// The update screen is up (the download running, or its failure): Kompacter takes no
+    /// files, the window stays on that screen and the background helpers rest.
+    pub updating: Cell<bool>,
+    /// The update is downloaded: install it as Kompacter quits.
     pub update_go: Cell<bool>,
 }
 
@@ -276,8 +280,10 @@ impl App {
             update_on: Arc::new(AtomicBool::new(prefs_auto_update)),
             update_pre: Arc::new(AtomicBool::new(prefs_prereleases)),
             update_wake: RefCell::new(None),
+            update_found: RefCell::new(None),
             update_ready: RefCell::new(None),
             update_dismissed: Cell::new(false),
+            updating: Cell::new(false),
             update_go: Cell::new(false),
         })
     }
@@ -535,9 +541,8 @@ impl App {
         self.set_view(View::News);
     }
 
-    /// Check GitHub for a newer version now and then, in the background. A checked
-    /// download (or, where Kompacter can't update itself, a newer release) shows the
-    /// "Update ready" line.
+    /// Check GitHub for a newer version now and then, in the background. A newer release
+    /// shows the "Update available" line; nothing is downloaded until Update is pressed.
     fn start_update_checks(&self, current: &'static str) {
         let on = self.update_on.clone();
         let pre = self.update_pre.clone();
@@ -550,31 +555,10 @@ impl App {
             let _ = woken.recv_timeout(Duration::from_secs(90));
             loop {
                 if on.load(Ordering::Relaxed) {
-                    // The pill shows the download filling a ring (only whole-percent steps
-                    // reach the window).
-                    let shown = std::sync::atomic::AtomicI32::new(-1);
-                    let progress = |version: &str, p: f32| {
-                        let pct = (p * 100.0) as i32;
-                        if shown.swap(pct, Ordering::Relaxed) != pct {
-                            let version = version.to_string();
-                            with_app(move |a| {
-                                let ui = a.ui();
-                                ui.set_update_version(version.into());
-                                ui.set_update_progress(pct as f32 / 100.0);
-                            });
-                        }
-                    };
                     let prereleases = pre.load(Ordering::Relaxed);
-                    match update::check(current, prereleases, &update::download_dir(), &progress) {
-                        Ok(Some(ready)) => {
-                            with_app(move |a| a.update_found(ready));
-                            return;
-                        }
-                        // A failed download: hide the pill until the next try.
-                        Err(_) if shown.load(Ordering::Relaxed) >= 0 => {
-                            with_app(|a| a.ui().set_update_version(SharedString::new()));
-                        }
-                        _ => {}
+                    if let Ok(Some(found)) = update::check(current, prereleases) {
+                        with_app(move |a| a.update_found(found));
+                        return;
                     }
                 }
                 // Tomorrow, or now when a setting changes. A closed channel means the
@@ -595,16 +579,15 @@ impl App {
         }
     }
 
-    /// A newer version is ready: the pill, the Settings row, and the "Update available"
+    /// A newer version is out: the pill, the Settings row, and the "Update available"
     /// screen next time the panel opens (or now, if it's open on the start screen).
-    fn update_found(&self, ready: update::Ready) {
+    fn update_found(&self, found: update::Found) {
         let ui = self.ui();
-        ui.set_update_version(ready.version.as_str().into());
-        ui.set_update_progress(1.0);
-        ui.set_update_installs(ready.installs_on_quit());
+        ui.set_update_version(found.version.as_str().into());
+        ui.set_update_installs(found.installs_itself());
         let prefs = ui.global::<Prefs>();
-        prefs.set_update_version(ready.version.as_str().into());
-        *self.update_ready.borrow_mut() = Some(ready);
+        prefs.set_update_version(found.version.as_str().into());
+        *self.update_found.borrow_mut() = Some(found);
         if ui.window().is_visible() {
             self.offer_update();
         }
@@ -613,7 +596,7 @@ impl App {
     /// Show the "Update available" screen if there's an update the user hasn't closed it
     /// for, and nothing else is going on.
     pub(crate) fn offer_update(&self) {
-        if self.update_ready.borrow().is_some()
+        if self.update_found.borrow().is_some()
             && !self.update_dismissed.get()
             && self.view() == View::Idle
             && !self.quick.get()
@@ -622,24 +605,89 @@ impl App {
         }
     }
 
-    /// Update pressed: install now. Where Kompacter replaces itself it quits and the
-    /// update runs on the way out (see the end of `start`); elsewhere the download page
-    /// opens and Kompacter keeps running.
-    fn update_now(&self) {
-        let Some(ready) = self.update_ready.borrow().clone() else {
+    /// Update pressed. Where Kompacter replaces itself, the update screen takes the window
+    /// (nothing else can be done there) while the update downloads; then Kompacter quits
+    /// and the update runs on the way out (see the end of `start`). Elsewhere the
+    /// download page opens and Kompacter keeps running.
+    fn update_now(self: &Rc<Self>) {
+        let Some(found) = self.update_found.borrow().clone() else {
             return;
         };
-        if ready.installs_on_quit() {
-            self.update_go.set(true);
-            if let Some(app) = APP.with(|a| a.borrow().upgrade()) {
-                app.trim_quit();
-            }
-        } else {
-            let _ = update::install(&ready);
+        if !found.installs_itself() {
+            let _ = found.open_page();
             if self.view() == View::Update {
                 self.set_view(View::Idle);
             }
+            return;
         }
+        let ui = self.ui();
+        if self.updating.get() && !ui.get_update_failed() {
+            return;
+        }
+        ui.set_update_failed(false);
+        ui.set_update_progress(0.0);
+        self.updating.set(true);
+        self.set_view(View::Updating);
+        // No paste guard, copied-file bar or clip-folder shrinking while it downloads.
+        self.sync_automatic();
+        let weak = Rc::downgrade(self);
+        run(
+            move || {
+                // Only whole-percent steps reach the window.
+                let shown = std::sync::atomic::AtomicI32::new(-1);
+                found.download(&update::download_dir(), &|p| {
+                    let pct = (p * 100.0) as i32;
+                    if shown.swap(pct, Ordering::Relaxed) != pct {
+                        with_app(move |a| {
+                            if a.updating.get() {
+                                a.ui().set_update_progress(pct as f32 / 100.0);
+                            }
+                        });
+                    }
+                })
+            },
+            move |result| {
+                let Some(app) = weak.upgrade() else { return };
+                match result {
+                    Ok(ready) => {
+                        app.ui().set_update_progress(1.0);
+                        *app.update_ready.borrow_mut() = Some(ready);
+                        app.update_restart();
+                    }
+                    Err(_) => app.ui().set_update_failed(true),
+                }
+            },
+        );
+    }
+
+    /// The update is downloaded: quit and install it, once a compression that was already
+    /// running has finished (quitting would cut it off), after a moment at 100%.
+    fn update_restart(self: &Rc<Self>) {
+        let busy = self.started.get().is_some() || self.auto_busy.get();
+        let weak = Rc::downgrade(self);
+        slint::Timer::single_shot(
+            Duration::from_millis(if busy { 500 } else { 700 }),
+            move || {
+                let Some(app) = weak.upgrade() else { return };
+                if busy {
+                    app.update_restart();
+                } else {
+                    app.update_go.set(true);
+                    app.trim_quit();
+                }
+            },
+        );
+    }
+
+    /// "Not now" after a failed download: back to the start screen, everything on again.
+    fn update_cancel(self: &Rc<Self>) {
+        if !self.updating.get() || !self.ui().get_update_failed() {
+            return;
+        }
+        self.updating.set(false);
+        self.ui().set_update_failed(false);
+        self.sync_automatic();
+        self.set_view(View::Idle);
     }
 
     /// "Done" on the first-run screen: save the available choices and never ask again.
@@ -685,7 +733,7 @@ impl App {
 
     /// Raise the current panel, optionally replacing its selection with files from the shell.
     fn activate(self: &Rc<Self>, files: Vec<PathBuf>) {
-        if !files.is_empty() {
+        if !files.is_empty() && !self.updating.get() {
             if self.started.get().is_some() || matches!(self.view(), View::Busy | View::Reading) {
                 let mut pending = self.pending_files.borrow_mut();
                 pending.extend(files);
@@ -712,7 +760,7 @@ impl App {
 
     fn file_hover(&self, active: bool) {
         let ui = self.ui();
-        ui.set_dragging(active && self.view() != View::Busy);
+        ui.set_dragging(active && self.view() != View::Busy && !self.updating.get());
     }
 
     pub fn another(&self) {
@@ -1248,12 +1296,16 @@ pub(crate) fn start() -> Result<(), slint::PlatformError> {
                 a.update_dismissed.set(true);
                 a.set_view(View::Idle);
             }
+            // While it downloads there's nothing to go back to.
+            View::Updating => a.update_cancel(),
             _ => a.close(),
         });
         let a = app.clone();
         ui.on_news_done(move || a.set_view(View::Idle));
         let a = app.clone();
         ui.on_restart_to_update(move || a.update_now());
+        let a = app.clone();
+        ui.on_update_cancel(move || a.update_cancel());
         let a = app.clone();
         ui.on_update_dismiss(move || {
             a.update_dismissed.set(true);
@@ -1577,14 +1629,9 @@ pub(crate) fn start() -> Result<(), slint::PlatformError> {
     app.tray.borrow_mut().take();
     #[cfg(target_os = "macos")]
     sys::set_dock_icon(None);
-    // An update the user pressed Update for runs as Kompacter closes and reopens it.
+    // The update the user pressed Update for runs as Kompacter closes and reopens it.
     if app.update_go.get() {
-        if let Some(ready) = app
-            .update_ready
-            .borrow()
-            .as_ref()
-            .filter(|ready| ready.installs_on_quit())
-        {
+        if let Some(ready) = app.update_ready.borrow().as_ref() {
             let _ = update::install(ready);
         }
     }
@@ -1666,7 +1713,7 @@ fn snapshot_and_quit(app: &Rc<App>, out: PathBuf) {
     });
 }
 
-/// Dev builds only: `KOMPACTER_DEMO=big|split|trim|busy|done|toobig|parts|error|settings|drag|discord|welcome(-2|-3|-4|-preference)|news|update|update-screen|update-settings`
+/// Dev builds only: `KOMPACTER_DEMO=big|split|trim|busy|done|toobig|parts|error|settings|drag|discord|welcome(-2|-3|-4|-preference)|news|update|update-screen|update-settings|updating|update-failed`
 /// shows a screen with sample data, for screenshots. `KOMPACTER_MASCOT=<color id>` shows
 /// it in that mascot color (not saved).
 #[cfg(debug_assertions)]
@@ -1805,9 +1852,13 @@ fn demo(app: &Rc<App>, which: &str) {
             prefs.set_update_version("0.2.0".into());
             prefs.set_app_version("0.1.2".into());
         }
-        "update-downloading" => {
-            ui.set_update_version("0.0.8".into());
+        // The update screen while it downloads, and after the download failed.
+        "updating" | "update-failed" => {
+            ui.set_update_version("0.2.0".into());
             ui.set_update_progress(0.42);
+            ui.set_update_failed(which == "update-failed");
+            app.updating.set(true);
+            app.set_view(View::Updating);
         }
         "tip" => ui.set_tray_tip(true),
         // Numbered demos open the corresponding available step.
@@ -1974,5 +2025,44 @@ mod tests {
         app.replace_selection(replacements.clone());
         assert_eq!(ui.get_view(), View::Big);
         assert_eq!(*app.batch.borrow(), replacements);
+    }
+    #[test]
+    fn nothing_comes_in_while_an_update_downloads() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = AppWindow::new().unwrap();
+        let app = App::new(
+            &ui,
+            Default::default(),
+            Settings::default(),
+            false,
+            false,
+            false,
+        );
+        app.updating.set(true);
+        app.set_view(View::Updating);
+
+        let dir = tempfile::tempdir().unwrap();
+        let files = vec![dir.path().join("a.mp4"), dir.path().join("b.mp4")];
+        for path in &files {
+            std::fs::write(path, []).unwrap();
+        }
+        app.file_hover(true);
+        assert!(!ui.get_dragging());
+        app.replace_selection(files.clone());
+        app.open_many(files.clone());
+        app.set_view(View::Settings);
+        assert_eq!(ui.get_view(), View::Updating);
+        assert!(app.batch.borrow().is_empty());
+
+        // Escape doesn't leave while it downloads; Not now does once the download failed.
+        app.update_cancel();
+        assert_eq!(ui.get_view(), View::Updating);
+        ui.set_update_failed(true);
+        app.update_cancel();
+        assert_eq!(ui.get_view(), View::Idle);
+        assert!(!app.updating.get());
+        app.replace_selection(files.clone());
+        assert_eq!(ui.get_view(), View::Big);
+        assert_eq!(*app.batch.borrow(), files);
     }
 }

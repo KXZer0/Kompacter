@@ -27,7 +27,10 @@ impl App {
     /// Read an incoming file and show its size and compression options.
     pub fn open(self: &Rc<Self>, path: PathBuf) {
         let ui = self.ui();
-        if self.started.get().is_some() || matches!(self.view(), View::Busy | View::Reading) {
+        if self.updating.get()
+            || self.started.get().is_some()
+            || matches!(self.view(), View::Busy | View::Reading)
+        {
             return;
         }
         *self.current.borrow_mut() = None;
@@ -102,7 +105,11 @@ impl App {
     }
 
     fn open_files(self: &Rc<Self>, files: Vec<PathBuf>, replace: bool) {
-        if self.started.get().is_some() || matches!(self.view(), View::Busy | View::Reading) {
+        // (While an update downloads, files wait for the new version.)
+        if self.updating.get()
+            || self.started.get().is_some()
+            || matches!(self.view(), View::Busy | View::Reading)
+        {
             return;
         }
         let mut files: Vec<_> = files
