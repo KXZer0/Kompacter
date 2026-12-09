@@ -29,6 +29,8 @@
   pre-drawn, and each style shows its own unless another is picked. The other colors share
   one mask and one tone image, loaded only while a tinted blob shows. The accents and the
   press's effects follow the mascot; with the style's own, the style keeps its own accents.
+  The tray icon follows it too: a tinted color recolors the blob in Kompacter's tray art
+  (`src/app/tray_art.rs`); the macOS Dock keeps the style's blob.
 - UI files: `frontend/app.slint` (window, screens), `frontend/settings.slint` (Settings screen and the
   `Prefs` global it reads and calls), `frontend/stage.slint` (blob, press, and `Squeeze`, the
   compressing stage), `frontend/theme.slint`

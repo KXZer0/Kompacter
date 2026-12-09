@@ -1,7 +1,9 @@
 //! The tray icon (Windows, Linux) and the Dock icon (macOS) show what Kompacter is doing:
 //! the press squashing the blob while a file shrinks (automatic clip jobs too), a check
 //! for a few seconds after it worked, a dizzy blob with a red X after it failed (until the
-//! panel opens), and the idle blob otherwise. They follow the style (Kompacter or Discord).
+//! panel opens), and the idle blob otherwise. They show the picked mascot: Kompacter's or
+//! Discord's pre-drawn blob, or for a tinted color Kompacter's with its body recolored
+//! (`recolor`). The macOS Dock keeps the style's blob for a tinted color.
 //!
 //! The art is drawn by tools/tray_icons.py into frontend/tray/. The only timers run while
 //! a job does (frames) or for a few seconds after (back to idle): nothing ticks when idle.
@@ -30,10 +32,40 @@ const FRAME_TIME: Duration = Duration::from_millis(100);
 /// Shown when animations are off: the press closed, the blob squished.
 const STILL_FRAME: usize = 6;
 
+/// Which blob the icon shows.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Blob {
+    #[default]
+    Kompacter,
+    Discord,
+    /// Kompacter's art with the body in this color (0xRRGGBB); `discord` is the style,
+    /// for the Dock, which has no tinted art.
+    Tinted {
+        body: u32,
+        discord: bool,
+    },
+}
+
+impl Blob {
+    /// The pre-drawn art to start from: 0 = Kompacter, 1 = Discord.
+    fn art(self) -> usize {
+        (self == Blob::Discord) as usize
+    }
+
+    /// The color to repaint the blob in, if any (the Dock has no tinted art).
+    #[cfg(not(target_os = "macos"))]
+    fn body(self) -> Option<u32> {
+        match self {
+            Blob::Tinted { body, .. } => Some(body),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct TrayArt {
     mood: Cell<Option<Mood>>,
-    discord: Cell<bool>,
+    blob: Cell<Blob>,
     frame: Cell<usize>,
     /// The compressing frames for the tray's tint and size; empty unless busy.
     frames: RefCell<Vec<Image>>,
@@ -99,10 +131,10 @@ impl App {
         }
     }
 
-    /// The style changed (or a tray appeared): redraw in the right tint.
-    pub(super) fn tint_mood(&self, discord: bool) {
+    /// The mascot changed (or a tray appeared): redraw with the right blob.
+    pub(super) fn tint_mood(&self, blob: Blob) {
         let art = &self.tray_art;
-        if art.discord.replace(discord) != discord {
+        if art.blob.replace(blob) != blob {
             art.frames.borrow_mut().clear();
             self.show_mood();
         }
@@ -111,7 +143,7 @@ impl App {
     pub(super) fn show_mood(&self) {
         let art = &self.tray_art;
         let mood = art.mood.get().unwrap_or(Mood::Idle);
-        let tint = art.discord.get() as usize;
+        let blob = art.blob.get();
         #[cfg(not(target_os = "macos"))]
         if let Some(tray) = self.tray.borrow().as_ref() {
             // Picked every time, so a change of display scale applies without a restart.
@@ -122,7 +154,7 @@ impl App {
             let image = if mood == Mood::Busy {
                 let mut frames = art.frames.borrow_mut();
                 if frames.is_empty() {
-                    *frames = strip(BUSY[tint][size], FRAMES);
+                    *frames = strip(BUSY[blob.art()][size], FRAMES, blob.body());
                 }
                 frames.get(art.frame.get()).cloned()
             } else {
@@ -132,12 +164,19 @@ impl App {
                     Mood::Error => 2,
                     _ => 0,
                 };
-                strip(MOODS[tint][size], 3).into_iter().nth(index)
+                strip(MOODS[blob.art()][size], 3, blob.body())
+                    .into_iter()
+                    .nth(index)
             };
             if let Some(image) = image {
                 tray.set_art(image);
             }
         }
+        #[cfg(target_os = "macos")]
+        let tint = match blob {
+            Blob::Tinted { discord, .. } => discord as usize,
+            _ => blob.art(),
+        };
         #[cfg(target_os = "macos")]
         crate::platform::set_dock_icon(match mood {
             // The bundle's own icon is the idle Kompacter blob.
@@ -150,9 +189,10 @@ impl App {
     }
 }
 
-/// Cuts an embedded strip of `count` square icons into images.
+/// Cuts an embedded strip of `count` square icons into images, the blob's body recolored
+/// to `body` if given.
 #[cfg(not(target_os = "macos"))]
-fn strip(png: &[u8], count: usize) -> Vec<Image> {
+fn strip(png: &[u8], count: usize, body: Option<u32>) -> Vec<Image> {
     let Some(all) = Image::load_from_data(png, Some("png"))
         .ok()
         .and_then(|i| i.to_rgba8())
@@ -169,9 +209,82 @@ fn strip(png: &[u8], count: usize) -> Vec<Image> {
             for y in 0..n {
                 out[y * n..(y + 1) * n].copy_from_slice(&pixels[y * width + i * n..][..n]);
             }
+            if let Some(body) = body {
+                out.iter_mut().for_each(|p| recolor(p, body));
+            }
             Image::from_rgba8(one)
         })
         .collect()
+}
+
+/// Kompacter's blob body (`mascot::MASCOTS[CLASSIC].body`), which the art is drawn around.
+#[cfg(not(target_os = "macos"))]
+const ART_BODY: u32 = 0x9cc4ff;
+
+/// Repaints one pixel of Kompacter's blob in `body`. Only the blob is blue: the press is
+/// grey, the check green, the X red, the face near black, so a saturated blue pixel is the
+/// blob's. Its shading carries over: pixels darker than the art's body color go as much
+/// darker than `body`, lighter ones as much toward white.
+#[cfg(not(target_os = "macos"))]
+fn recolor(p: &mut Rgba8Pixel, body: u32) {
+    if p.a == 0 {
+        return;
+    }
+    let (h, s, l) = hsl(p.r, p.g, p.b);
+    if !(195.0..=240.0).contains(&h) || s < 0.35 {
+        return;
+    }
+    let (_, _, art_l) = hsl(
+        (ART_BODY >> 16) as u8,
+        (ART_BODY >> 8) as u8,
+        ART_BODY as u8,
+    );
+    let (th, ts, tl) = hsl((body >> 16) as u8, (body >> 8) as u8, body as u8);
+    let l = if l <= art_l {
+        tl * l / art_l
+    } else {
+        tl + (1.0 - tl) * (l - art_l) / (1.0 - art_l)
+    };
+    (p.r, p.g, p.b) = rgb(th, ts * s.min(1.0), l.clamp(0.0, 1.0));
+}
+
+/// Hue (degrees), saturation and lightness, each 0-1 but the hue.
+#[cfg(not(target_os = "macos"))]
+fn hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d == 0.0 {
+        return (0.0, 0.0, l);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs());
+    let h = if max == r {
+        60.0 * ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    (h, s, l)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = match (h / 60.0) as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let byte = |v: f32| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    (byte(r), byte(g), byte(b))
 }
 
 /// Icon sizes drawn for the tray.
@@ -290,13 +403,49 @@ mod tests {
     fn strips_hold_every_icon() {
         for tint in 0..2 {
             for (size, &n) in SIZES.iter().enumerate() {
-                let moods = strip(MOODS[tint][size], 3);
-                let busy = strip(BUSY[tint][size], FRAMES);
+                let moods = strip(MOODS[tint][size], 3, None);
+                let busy = strip(BUSY[tint][size], FRAMES, None);
                 assert_eq!((moods.len(), busy.len()), (3, FRAMES));
                 for image in moods.iter().chain(&busy) {
                     assert_eq!((image.size().width, image.size().height), (n, n));
                 }
             }
         }
+    }
+
+    fn px(rgb: u32) -> Rgba8Pixel {
+        Rgba8Pixel {
+            r: (rgb >> 16) as u8,
+            g: (rgb >> 8) as u8,
+            b: rgb as u8,
+            a: 255,
+        }
+    }
+
+    #[test]
+    fn recolor_paints_only_the_blob() {
+        let pink = 0xff8fc6;
+        // The art's body color becomes the picked body color.
+        let mut body = px(ART_BODY);
+        recolor(&mut body, pink);
+        let (r, g, b) = (body.r as i32, body.g as i32, body.b as i32);
+        assert!((r - 0xff).abs() <= 2 && (g - 0x8f).abs() <= 2 && (b - 0xc6).abs() <= 2);
+        // The press (grey), check (green), X (red) and face (near black) stay as drawn.
+        for keep in [0xc8ccd2, 0x2fb34a, 0xe5342e, 0x1b2333] {
+            let mut p = px(keep);
+            recolor(&mut p, pink);
+            assert_eq!(p, px(keep));
+        }
+    }
+
+    #[test]
+    fn tinted_strips_change_the_blob() {
+        let plain = strip(MOODS[0][4], 3, None);
+        let pink = strip(MOODS[0][4], 3, Some(0xff8fc6));
+        assert_eq!(pink.len(), 3);
+        assert_ne!(
+            plain[0].to_rgba8().unwrap().as_slice(),
+            pink[0].to_rgba8().unwrap().as_slice()
+        );
     }
 }

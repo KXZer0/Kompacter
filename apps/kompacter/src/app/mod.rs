@@ -475,11 +475,13 @@ impl App {
         let discord = s.style == "discord";
         let m = &mascot::MASCOTS[mascot::resolve(&s.mascot, discord)];
         theme.set_style(discord as i32);
-        // The tray icon has the two pre-drawn blobs; a tinted one keeps the style's.
         self.tint_mood(match m.look {
-            mascot::Look::Kompacter => false,
-            mascot::Look::Discord => true,
-            mascot::Look::Tinted => discord,
+            mascot::Look::Kompacter => tray_art::Blob::Kompacter,
+            mascot::Look::Discord => tray_art::Blob::Discord,
+            mascot::Look::Tinted => tray_art::Blob::Tinted {
+                body: m.body,
+                discord,
+            },
         });
         theme.set_dt(match s.discord_theme.as_str() {
             "light" => 0,
