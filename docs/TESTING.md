@@ -85,9 +85,14 @@ Ctrl+V. The paste should be held and the quick bar should show the app's logo an
 
 1. Publish a release with auto-updates in it and install it.
 2. Publish the next release (tagged higher). Within a day (or on the next start after 90 s),
-   the idle screen shows the update pill with a filling ring, then "Update … ready ·
-   Restart".
-- [ ] Restart installs it silently and reopens Kompacter, which shows "What's new" once.
+   the idle screen shows the pill "Kompacter … is out · Update", and the next time the panel
+   opens, the "Update available" screen. Nothing is downloaded before Update is pressed.
+- [ ] Update shows the update screen (Kompacter, the version and a progress bar) and nothing
+      else: no buttons, dropping a file or pasting does nothing, Escape doesn't leave it,
+      the paste guard lets pastes through and copied files or new clips don't open the bar.
+- [ ] At 100% Kompacter quits, installs it silently and reopens, showing "What's new" once.
+- [ ] With the network off, Update ends on "The update didn't download" with Try again and
+      Not now; Not now goes back to the start screen and everything works again.
 - [ ] `%TEMP%\Kompacter-update` is gone after the new version starts.
 - [ ] Turning off Settings → General → "Install updates" stops it.
 - [ ] Use tags such as `v0.1.9-beta.1` and `v0.1.9-beta.2` for betas. Install the

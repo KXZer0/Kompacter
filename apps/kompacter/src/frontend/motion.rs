@@ -176,6 +176,11 @@ fn ease_out(t: f32) -> f32 {
 
 impl App {
     pub fn set_view(&self, v: View) {
+        // The update screen stays until the update restarts Kompacter, or the user leaves
+        // a failed download (`updating` is cleared first then).
+        if self.updating.get() && v != View::Updating {
+            return;
+        }
         let ui = self.ui();
         let was = self.view();
         // The quick bar shows the flow's screens as its own states; any other screen

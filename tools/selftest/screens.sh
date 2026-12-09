@@ -23,7 +23,7 @@ case "$(uname -s)" in
 esac
 mkdir -p "$cfg"
 
-screens="idle big trim busy done toobig error settings welcome-preference news update-screen"
+screens="idle big trim busy done toobig error settings welcome-preference news update-screen updating"
 failed=0
 for look in dark light discord; do
   case $look in

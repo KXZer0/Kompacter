@@ -37,6 +37,11 @@ impl App {
     /// Open the quick bar for these files (nothing copied: says so). `guard` is the
     /// chat app whose paste was held back (and `guard_app` says which app it is).
     pub fn quick_open(self: &Rc<Self>, files: Vec<PathBuf>, guard: Option<PasteTarget>) {
+        if self.updating.get() {
+            // Updating: the window shows only that, and takes no files.
+            self.show();
+            return;
+        }
         if self.view() == View::Busy {
             // Already compressing: show that instead.
             self.quick_expand();
@@ -148,6 +153,11 @@ impl App {
                     self.quick_open(sys::clipboard_files(), None);
                 }
             }
+            // (The guard is off while an update downloads; a paste it held back just
+            // before goes through as it was.)
+            InputEvent::Guard { target, .. } if self.updating.get() => {
+                self.paste_into(target, 0);
+            }
             InputEvent::Guard { files, target, app } => {
                 self.guard_app.set(Some(app));
                 self.quick_open(files, Some(target));
@@ -172,6 +182,10 @@ impl App {
     }
 
     pub fn on_watch(self: &Rc<Self>, e: WatchEvent) {
+        // The watchers are off while an update downloads; ignore anything still on its way.
+        if self.updating.get() {
+            return;
+        }
         match e {
             WatchEvent::Copied(files) => {
                 // Not while the window is in use (and never over a game).
@@ -189,7 +203,7 @@ impl App {
     /// Shrink the next new clip in the background. When it's done it's copied, and the
     /// quick bar says so (unless a game is full screen, or the window is in use).
     fn auto_next(self: &Rc<Self>) {
-        if self.auto_busy.get() {
+        if self.auto_busy.get() || self.updating.get() {
             return;
         }
         let Some(path) = self.auto_queue.borrow_mut().pop_front() else {
@@ -327,12 +341,14 @@ impl App {
             *self.shortcut_set.borrow_mut() = s.shortcut.clone();
             sys::set_shortcut(shortcut_keys(&s.shortcut));
         }
+        // All of these rest while an update downloads.
+        let updating = self.updating.get();
         if capabilities.paste_guard {
-            sys::set_guard(s.paste_guard, self.chat_limit("discord"));
+            sys::set_guard(s.paste_guard && !updating, self.chat_limit("discord"));
         }
         self.watch.set(watch::Config {
-            copies: capabilities.watch_copies && copies.is_ok() && s.watch_copies,
-            folders_on: capabilities.watch_folders && s.watch_folders,
+            copies: capabilities.watch_copies && copies.is_ok() && s.watch_copies && !updating,
+            folders_on: capabilities.watch_folders && s.watch_folders && !updating,
             folders: s.clip_folders.iter().map(PathBuf::from).collect(),
             limit,
         });

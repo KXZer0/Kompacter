@@ -53,13 +53,132 @@ export component CompressionPreference inherits Rectangle {
     property <length> knob: 22px;
     property <length> travel: track.width - root.knob - 4px;
     property <bool> dragging: touch.pressed;
-    property <length> drag-x;
-    // Where the knob's left edge sits: on a stop, or under the pointer while dragged.
-    property <length> knob-x: root.dragging
-        ? Math.clamp(root.drag-x - root.knob / 2, 2px, 2px + root.travel)
-        : 2px + root.travel * root.index / 2;
+    /// The pointer is on the slider or holding it. A scrolling list around it lets go of
+    /// mouse drags then, so sliding the knob sideways never scrolls the list instead.
+    out property <bool> hot: touch.has-hover || touch.pressed;
+    // Where the knob's left edge sits: on its stop at rest, else where the drag or the
+    // physics below put it.
+    property <length> knob-x: root.live ? root.pos * 1px : 2px + root.travel * root.was / 2;
     pure function stop-at(x: length) -> int {
         return Math.clamp(Math.round((x - 2px - root.knob / 2) / root.travel * 2), 0, 2);
+    }
+
+    // The knob moves like a body on a spring, between the track's two ends: held, a stiff
+    // spring pulls it to the pointer; let go, a softer one pulls it to its stop. Hitting
+    // an end, the end pushes back as hard as it was hit, less what the impact loses: the
+    // knob bounces off and comes to rest against it instead of sailing past the track.
+    // Positions in px, speeds in px/s.
+    // Let go: ~0.26 s swing, a little overshoot between ends, half the speed kept on a
+    // bounce. Held: it trails a fast pointer a little, like something with weight.
+    property <float> stiffness: 576;
+    property <float> damping: 26.4;
+    property <float> hold-stiffness: 3025;
+    property <float> hold-damping: 66;
+    property <float> restitution: 0.5;
+    // The stop the knob last rested on or headed for; follows `index` once it has moved.
+    property <int> was;
+    // `pos` is where the knob is (held or moving); otherwise it rests on its stop.
+    property <bool> live;
+    property <bool> moving;
+    property <float> pos;
+    property <float> vel;
+    // Held: where the pointer wants the knob (never past an end).
+    property <float> aim;
+    property <duration> last;
+    // How hard the last bounce was (0 to 1, fading out), squashing the knob against the
+    // end it hit, and which end that was.
+    property <float> impact;
+    property <bool> hit-right;
+    property <float> lo: 2;
+    property <float> hi: 2 + root.travel / 1px;
+
+    init => { root.was = root.index; }
+    changed index => {
+        if (!root.dragging) {
+            root.go();
+        }
+    }
+    changed dragging => {
+        if (!root.dragging) {
+            root.go();
+        }
+    }
+
+    // From wherever the knob is, at the speed it has: on to `index` (let go) or to the
+    // pointer (held).
+    function go() {
+        if (!root.live) {
+            root.pos = (2px + root.travel * root.was / 2) / 1px;
+            root.vel = 0;
+        }
+        if (!root.dragging) {
+            root.was = root.index;
+        }
+        if (!Fx.rich) {
+            // No motion: on the pointer while held, else on the stop.
+            root.pos = root.aim;
+            root.live = root.dragging;
+            root.moving = false;
+            return;
+        }
+        if (!root.moving) {
+            root.last = animation-tick();
+        }
+        root.live = true;
+        root.moving = true;
+    }
+
+    function grab(x: length) {
+        root.aim = Math.clamp((x - root.knob / 2) / 1px, root.lo, root.hi);
+        root.go();
+    }
+
+    // One small step of the motion; four per frame keep the bounces exact.
+    function step(h: float) {
+        let target = root.dragging ? root.aim : (2px + root.travel * root.was / 2) / 1px;
+        let k = root.dragging ? root.hold-stiffness : root.stiffness;
+        let c = root.dragging ? root.hold-damping : root.damping;
+        root.vel += (k * (target - root.pos) - c * root.vel) * h;
+        root.pos += root.vel * h;
+        if (root.pos < root.lo) {
+            root.pos = root.lo + (root.lo - root.pos) * root.restitution;
+            if (root.vel < 0) {
+                root.impact = Math.max(root.impact, Math.min(-root.vel / 2000, 1));
+                root.hit-right = false;
+                root.vel = -root.vel * root.restitution;
+            }
+        } else if (root.pos > root.hi) {
+            root.pos = root.hi - (root.pos - root.hi) * root.restitution;
+            if (root.vel > 0) {
+                root.impact = Math.max(root.impact, Math.min(root.vel / 2000, 1));
+                root.hit-right = true;
+                root.vel = -root.vel * root.restitution;
+            }
+        }
+    }
+
+    Timer {
+        interval: 16ms;
+        running: root.moving;
+        triggered => {
+            let now = animation-tick();
+            // In seconds; a late frame doesn't turn into one giant leap.
+            let dt = Math.min((now - root.last) / 1ms / 1000, 0.034);
+            root.last = now;
+            root.step(dt / 4);
+            root.step(dt / 4);
+            root.step(dt / 4);
+            root.step(dt / 4);
+            root.impact = Math.max(0, root.impact - dt * 9);
+            let target = (2px + root.travel * root.was / 2) / 1px;
+            if (!root.dragging && Math.abs(root.pos - target) < 0.3 && Math.abs(root.vel) < 8
+                && root.impact == 0)
+            {
+                root.moving = false;
+                root.live = false;
+                root.vel = 0;
+            }
+        }
     }
 
     keys := FocusScope {
@@ -107,10 +226,6 @@ export component CompressionPreference inherits Rectangle {
             // On the first stop the track is all grey, like a Switch that is off.
             opacity: root.knob-x > 3px ? 1 : 0;
             animate opacity { duration: Fx.rich ? 140ms : 0ms; }
-            animate width {
-                duration: root.dragging || !Fx.rich ? 0ms : 260ms;
-                easing: ease-out-back;
-            }
         }
 
         // The stops, quiet dots the knob settles on.
@@ -134,10 +249,6 @@ export component CompressionPreference inherits Rectangle {
             background: Theme.accent-soft;
             opacity: keys.has-focus ? 1 : 0;
             animate opacity { duration: 140ms; }
-            animate x {
-                duration: root.dragging || !Fx.rich ? 0ms : 260ms;
-                easing: ease-out-back;
-            }
         }
 
         Rectangle {
@@ -150,12 +261,13 @@ export component CompressionPreference inherits Rectangle {
             drop-shadow-blur: 4px;
             drop-shadow-offset-y: 1px;
             drop-shadow-color: #00000033;
-            transform-scale: root.dragging ? 1.08 : 1;
-            animate transform-scale { duration: 180ms; easing: ease-out; }
-            animate x {
-                duration: root.dragging || !Fx.rich ? 0ms : 260ms;
-                easing: ease-out-back;
-            }
+            // Picked up, it grows a little; hitting an end, it squashes flat against it
+            // for a moment and springs back round.
+            property <float> lift: root.dragging ? 1.08 : 1;
+            animate lift { duration: 180ms; easing: ease-out; }
+            transform-origin: { x: root.hit-right ? self.width : 0px, y: self.height / 2 };
+            transform-scale-x: self.lift * (1 - 0.24 * root.impact);
+            transform-scale-y: self.lift * (1 + 0.14 * root.impact);
         }
     }
 
@@ -182,13 +294,13 @@ export component CompressionPreference inherits Rectangle {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
                 keys.focus();
-                root.drag-x = self.mouse-x;
+                root.grab(self.mouse-x);
                 root.pick(root.stop-at(self.mouse-x));
             }
         }
         moved => {
             if (self.pressed) {
-                root.drag-x = self.mouse-x;
+                root.grab(self.mouse-x);
                 root.pick(root.stop-at(self.mouse-x));
             }
         }

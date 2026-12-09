@@ -1,17 +1,17 @@
 //! Updates. Once a day Kompacter asks GitHub for its newest published release (drafts are
-//! skipped; pre-releases only with "Use pre-release versions" on). Nothing is installed
-//! until the user presses Update on the "Update available" screen (or in Settings). What
-//! happens then depends on how this copy was installed:
+//! skipped; pre-releases only with "Use pre-release versions" on). Nothing is downloaded
+//! or installed until the user presses Update on the "Update available" screen (or in
+//! Settings). Then the window shows only the download's progress, and Kompacter takes
+//! no files until it restarts. What happens depends on how this copy was installed:
 //!
-//! - Windows: the installer is downloaded in the background and checked against the
-//!   SHA-256 the release publishes next to it. It's installed silently on the next restart
-//!   (the button in the window, or when Kompacter quits), and the installer opens the new
-//!   version.
+//! - Windows: the installer is downloaded and checked against the SHA-256 the release
+//!   publishes for it, then Kompacter quits, the installer runs silently and opens the
+//!   new version.
 //! - Linux AppImage (`$APPIMAGE` is set): the new `.AppImage` is downloaded and checked the
-//!   same way, then swapped in for the running file (same name, atomic rename) on the next
-//!   restart, and started again.
+//!   same way, then swapped in for the running file (same name, atomic rename) as
+//!   Kompacter quits, and started again.
 //! - macOS, from a folder Kompacter can write to (normally Applications): the new `.dmg`
-//!   is downloaded and checked the same way; on the next restart it's mounted out of
+//!   is downloaded and checked the same way; as Kompacter quits it's mounted out of
 //!   sight, its `Kompacter.app` replaces this one in place (so there's never a second
 //!   copy), and the new version starts. The file comes from Kompacter itself, not a
 //!   browser, so macOS doesn't quarantine it.
@@ -43,13 +43,20 @@ const HOSTS: [&str; 2] = [
     "https://objects.githubusercontent.com/",
 ];
 
-/// A newer release, ready to install: a downloaded, checked file, or (where Kompacter
-/// can't update itself) the page to get it from.
+/// A newer release. Where Kompacter updates itself, its file is downloaded only when the
+/// user presses Update (`download`); elsewhere `open_page` shows where to get it.
+#[derive(Debug, Clone)]
+pub struct Found {
+    pub version: String,
+    /// This system's file in the release (`None`: Kompacter can't install it itself).
+    asset: Option<Asset>,
+    how: How,
+}
+
+/// A downloaded, checked update, installed as Kompacter quits.
 #[derive(Debug, Clone)]
 pub struct Ready {
-    pub version: String,
-    /// The checked download (empty when there's nothing to download).
-    pub installer: PathBuf,
+    installer: PathBuf,
     how: How,
 }
 
@@ -221,7 +228,7 @@ fn sha256_hex(path: &Path) -> io::Result<String> {
 
 /// A release's file for this system, its checksum (only when Kompacter downloads it)
 /// and the release's page.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Asset {
     name: String,
     exe: String,
@@ -308,16 +315,9 @@ fn newest(list: &Value, want: Wanted, prereleases: bool) -> Option<(String, Asse
         .map(|(version, _, asset)| (version.to_string(), asset))
 }
 
-/// Check for a newer release and, where Kompacter installs updates itself, download it
-/// into `dir`. `Ok(None)`: nothing newer (or a dev build, or no builds for this system).
-/// A file that doesn't match its checksum is deleted, never returned. `progress` gets
-/// the new version and 0..1 while the file downloads.
-pub fn check(
-    current: &str,
-    prereleases: bool,
-    dir: &Path,
-    progress: &dyn Fn(&str, f32),
-) -> Result<Option<Ready>, String> {
+/// Check for a newer release. Nothing is downloaded: see `Found::download`.
+/// `Ok(None)`: nothing newer (or a dev build, or no builds for this system).
+pub fn check(current: &str, prereleases: bool) -> Result<Option<Found>, String> {
     let appimage = running_appimage();
     let bundle = replaceable_bundle();
     let Some(want) = wanted(
@@ -349,26 +349,53 @@ pub fn check(
         return Ok(None);
     }
     if !want.download {
-        return Ok(Some(Ready {
+        return Ok(Some(Found {
             version,
-            installer: PathBuf::new(),
+            asset: None,
             how: How::Page(asset.page),
         }));
     }
-    let installer = fetch(&asset, dir, &|p| progress(&version, p))?;
     let how = match (appimage, bundle) {
         (Some(path), _) => How::AppImage(path),
         (None, Some(bundle)) => How::MacApp {
             bundle,
-            page: asset.page,
+            page: asset.page.clone(),
         },
         (None, None) => How::Installer,
     };
-    Ok(Some(Ready {
+    Ok(Some(Found {
         version,
-        installer,
+        asset: Some(asset),
         how,
     }))
+}
+
+impl Found {
+    /// Kompacter downloads and installs this update itself (false: Update opens the
+    /// release page).
+    pub fn installs_itself(&self) -> bool {
+        self.asset.is_some()
+    }
+
+    /// Download the update into `dir` and check it against its SHA-256; `progress` gets
+    /// 0..1 while the file downloads. A file that doesn't match is deleted, never returned.
+    pub fn download(&self, dir: &Path, progress: &dyn Fn(f32)) -> Result<Ready, String> {
+        let Some(asset) = &self.asset else {
+            return Err("this update isn't downloaded by Kompacter".into());
+        };
+        Ok(Ready {
+            installer: fetch(asset, dir, progress)?,
+            how: self.how.clone(),
+        })
+    }
+
+    /// Where Kompacter can't update itself: open the release page.
+    pub fn open_page(&self) -> io::Result<()> {
+        match &self.how {
+            How::Page(url) => open_url(url),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Download `asset` into `dir` (unless an earlier check already did) and check it against
@@ -410,18 +437,10 @@ pub fn clear_downloads() {
     let _ = std::fs::remove_dir_all(download_dir());
 }
 
-impl Ready {
-    /// True when the update is applied as Kompacter quits (Windows installer, AppImage,
-    /// macOS app bundle).
-    /// Otherwise the release page only opens when the user asks for it.
-    pub fn installs_on_quit(&self) -> bool {
-        !matches!(self.how, How::Page(_))
-    }
-}
-
-/// Install a checked update. Windows: run the installer silently; it closes Kompacter,
-/// replaces it and opens the new version. AppImage: swap the file in and start it again.
-/// Everywhere else: open the release page.
+/// Install a checked update, as Kompacter quits. Windows: run the installer silently; it
+/// replaces Kompacter and opens the new version. AppImage: swap the file in and start it
+/// again. macOS: swap the app bundle in and start it again (or open the release page
+/// if that fails).
 pub fn install(ready: &Ready) -> io::Result<()> {
     match &ready.how {
         How::Installer => Command::new(&ready.installer).arg("/S").spawn().map(drop),
@@ -748,8 +767,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_check_against_github() {
-        let dir = tempfile::tempdir().unwrap();
-        let got = check("0.0.0", true, dir.path(), &|_, _| {});
+        let got = check("0.0.0", true);
         assert!(got.is_ok(), "{got:?}");
     }
 

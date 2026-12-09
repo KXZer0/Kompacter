@@ -56,11 +56,13 @@
   the quick bar with the app's logo; while the bar is open, `App::target_bytes` is that
   app's limit. After Compress & paste, Kompacter brings the chat back and presses Ctrl+V,
   only if it really is in front.
-- Updates: `src/app/update.rs` checks GitHub's release list once a day (release builds on
-  Windows only; the release workflow stamps `KOMPACTER_VERSION`), downloads the newest
-  published installer with curl.exe, checks it against the `.sha256` the release publishes,
-  and runs it silently (`/S`) when Kompacter quits or the user presses Restart; the
-  installer reopens the app. Settings → General → "Install updates" turns it off.
+- Updates: `src/app/update.rs` checks GitHub's release list once a day (release builds
+  only; the release workflow stamps `KOMPACTER_VERSION`). Nothing is downloaded until the
+  user presses Update: then the update screen takes the window (`App::updating`: no files
+  come in, the view stays put, the paste guard and watchers rest) while curl downloads the
+  file and it's checked against the release's SHA-256. Kompacter then quits and installs it
+  (Windows: the installer, silently, `/S`, which reopens the app). Settings → General →
+  "Install updates" turns the checks off.
 - What's new: `src/app/news.rs` holds a few lines per version, shown once on the first start
   of a new version (`seen_version` in settings). A version with no entry shows nothing.
 - `src/platform/` provides OS integration. `src/platform/windows/` holds the native Windows

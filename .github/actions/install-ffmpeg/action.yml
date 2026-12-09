@@ -25,15 +25,24 @@ runs:
         sudo apt-get update
         sudo apt-get install -y ffmpeg ${{ inputs.apt-extra }}
     # From GitHub rather than Chocolatey, whose feed can be down (it then "succeeds"
-    # with nothing installed).
+    # with nothing installed). The release is looked up with gh, which sends the token
+    # itself: the same lookup with Invoke-RestMethod once came back with the anonymous
+    # rate limit that runners on one address share. A few tries ride out a passing
+    # limit or server error.
     - name: ffmpeg (Windows)
       if: runner.os == 'Windows'
       shell: pwsh
       env:
         GH_TOKEN: ${{ inputs.token }}
       run: |
-        $rel = Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } `
-          "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest"
+        $PSNativeCommandUseErrorActionPreference = $false
+        $rel = $null
+        foreach ($try in 1..5) {
+          $json = gh api repos/BtbN/FFmpeg-Builds/releases/tags/latest
+          if ($LASTEXITCODE -eq 0) { $rel = $json -join "`n" | ConvertFrom-Json; break }
+          if ($try -lt 5) { Start-Sleep -Seconds (20 * $try) }
+        }
+        if (-not $rel) { throw "Couldn't look up BtbN's latest ffmpeg release" }
         $build = $rel.assets | Where-Object { $_.name -match '^ffmpeg-n(\d+)\.(\d+)-latest-win64-gpl-shared-\d+\.\d+\.zip$' } |
           Sort-Object { [version]($_.name -replace '^ffmpeg-n(\d+\.\d+)-.*$', '$1') } -Descending |
           Select-Object -First 1
