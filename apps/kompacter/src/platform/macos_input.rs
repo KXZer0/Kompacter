@@ -255,7 +255,9 @@ mod imp {
     /// `set_guard` has been called before (the first call is the app starting).
     static GUARD_SET: AtomicBool = AtomicBool::new(false);
     /// Clipboard change count and limit → the too-big files on it (empty: none).
-    static GUARD_SEEN: Mutex<Option<(u32, (u64, Option<u64>), Vec<PathBuf>)>> = Mutex::new(None);
+    /// Clipboard change count, the limits it was checked against, and the too-big files.
+    type Seen = (u32, (u64, Option<u64>), Vec<PathBuf>);
+    static GUARD_SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
     thread_local! {
         /// The registered hot key (main thread only).

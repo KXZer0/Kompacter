@@ -825,7 +825,9 @@ static INPUT_THREAD: AtomicU32 = AtomicU32::new(0);
 static GUARD_LIMIT: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Clipboard sequence number and limit → the too-big files on it (empty: none), so
 /// repeated Ctrl+V doesn't read the clipboard each time.
-static GUARD_SEEN: Mutex<Option<(u32, (u64, Option<u64>), Vec<PathBuf>)>> = Mutex::new(None);
+/// Clipboard change count, the limits it was checked against, and the too-big files.
+type Seen = (u32, (u64, Option<u64>), Vec<PathBuf>);
+static GUARD_SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
 const WM_APP: u32 = 0x8000;
 const MSG_SHORTCUT: u32 = WM_APP + 1;
