@@ -15,38 +15,54 @@ export struct PresetItem {
     brand: string,
 }
 
-/// A preset's limit: "16 MB" next to a video and picture icon and "2 GB" next to a
-/// document icon when videos and pictures have a lower limit, else just the size.
-export component SizeLabel inherits HorizontalLayout {
+/// A preset's limit. When videos and pictures have a lower one (WhatsApp) the two sit
+/// stacked and small: "16 MB" next to a video and picture icon, "2 GB" next to a
+/// document icon. Otherwise it is just the size.
+export component SizeLabel inherits VerticalLayout {
     in property <string> size;
     in property <string> media-size;
     in property <length> font-size: 14px;
     in property <color> color: Theme.label-2;
-    spacing: 4px;
-    if root.media-size != "": Rectangle {
-        width: 14px;
-        Icon { d: Icons.film; size: 14px; color: root.color; y: (parent.height - self.height) / 2; }
-    }
-    if root.media-size != "": Rectangle {
-        width: 14px;
-        Icon { d: Icons.image; size: 14px; color: root.color; y: (parent.height - self.height) / 2; }
-    }
-    if root.media-size != "": Text {
-        text: root.media-size;
-        font-size: root.font-size;
-        color: root.color;
-        vertical-alignment: center;
-    }
-    if root.media-size != "": Rectangle { width: 6px; }
-    if root.media-size != "": Rectangle {
-        width: 14px;
-        Icon { d: Icons.file; size: 14px; color: root.color; y: (parent.height - self.height) / 2; }
-    }
-    Text {
+    property <length> small: root.font-size - 2px;
+    alignment: center;
+    horizontal-stretch: 0;
+    if root.media-size == "": Text {
         text: root.size;
         font-size: root.font-size;
         color: root.color;
         vertical-alignment: center;
+    }
+    if root.media-size != "": HorizontalLayout {
+        alignment: end;
+        spacing: 2px;
+        Rectangle {
+            width: root.small;
+            Icon { d: Icons.film; size: root.small; line: 1px; color: root.color; y: (parent.height - self.height) / 2; }
+        }
+        Rectangle {
+            width: root.small;
+            Icon { d: Icons.image; size: root.small; line: 1px; color: root.color; y: (parent.height - self.height) / 2; }
+        }
+        Text {
+            text: root.media-size;
+            font-size: root.small;
+            color: root.color;
+            vertical-alignment: center;
+        }
+    }
+    if root.media-size != "": HorizontalLayout {
+        alignment: end;
+        spacing: 2px;
+        Rectangle {
+            width: root.small;
+            Icon { d: Icons.file; size: root.small; line: 1px; color: root.color; y: (parent.height - self.height) / 2; }
+        }
+        Text {
+            text: root.size;
+            font-size: root.small;
+            color: root.color;
+            vertical-alignment: center;
+        }
     }
 }
 

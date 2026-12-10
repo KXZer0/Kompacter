@@ -78,6 +78,7 @@ export component Icon inherits Path {
     in property <string> d;
     in property <color> color: Theme.label-2;
     in property <length> size: 18px;
+    in property <length> line: 1.5px;
     width: size;
     height: size;
     viewbox-width: 24;
@@ -85,7 +86,7 @@ export component Icon inherits Path {
     commands: d;
     fill: transparent;
     stroke: color;
-    stroke-width: 1.5px;
+    stroke-width: line;
     stroke-line-cap: round;
 }
 
