@@ -1,6 +1,8 @@
 //! Upload limits and size parsing. Sizes use binary units (1 MB = 1024 * 1024 bytes),
 //! which is how chat apps such as Discord measure their limits.
 
+use std::path::Path;
+
 use serde::Serialize;
 
 use crate::error::{Error, Result};
@@ -14,7 +16,34 @@ pub const GB: u64 = 1024 * MB;
 pub struct Preset {
     pub id: &'static str,
     pub label: &'static str,
+    /// The limit for files sent as documents (and for anything not listed below).
     pub bytes: u64,
+    /// A lower limit for videos, pictures and audio, where the app sends them inline
+    /// (WhatsApp). `None`: same as `bytes`.
+    pub media_bytes: Option<u64>,
+}
+
+impl Preset {
+    /// The limit for this file: `media_bytes` for a video, picture or audio file.
+    pub fn limit_for(&self, path: &Path) -> u64 {
+        match self.media_bytes {
+            Some(media) if is_inline_media(path) => media,
+            _ => self.bytes,
+        }
+    }
+}
+
+/// Videos, pictures and audio by file extension: what chat apps send inline instead of
+/// as a document. (No probing: the paste guard asks this on every Ctrl+V.)
+pub fn is_inline_media(path: &Path) -> bool {
+    const EXTENSIONS: &[&str] = &[
+        "mp4", "mov", "m4v", "mkv", "webm", "avi", "wmv", "3gp", "mpg", "mpeg", "jpg", "jpeg",
+        "png", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "mp3", "m4a", "aac", "wav",
+        "ogg", "oga", "opus", "flac",
+    ];
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
 /// Built-in limits. Keep these in sync with each service's help pages.
@@ -23,43 +52,51 @@ pub const PRESETS: &[Preset] = &[
         id: "discord",
         label: "Discord (free)",
         bytes: 20 * MB,
+        media_bytes: None,
     },
     Preset {
         id: "discord-nitro-basic",
         label: "Discord Nitro Basic",
         bytes: 50 * MB,
+        media_bytes: None,
     },
     Preset {
         id: "discord-nitro",
         label: "Discord Nitro",
         bytes: 500 * MB,
+        media_bytes: None,
     },
-    // Slack: 1 GB per file. WhatsApp: 2 GB (its document limit). Telegram: 2 GB without
+    // Slack: 1 GB per file. WhatsApp: 2 GB as a document, 16 MB as a video, picture or audio. Telegram: 2 GB without
     // Premium. Signal: 100 MB per attachment. Email: 25 MB (Gmail and most providers).
     Preset {
         id: "slack",
         label: "Slack",
         bytes: GB,
+        media_bytes: None,
     },
     Preset {
         id: "whatsapp",
         label: "WhatsApp",
         bytes: 2 * GB,
+        media_bytes: Some(16 * MB),
     },
     Preset {
         id: "telegram",
         label: "Telegram",
         bytes: 2 * GB,
+        media_bytes: None,
     },
     Preset {
         id: "signal",
         label: "Signal",
         bytes: 100 * MB,
+        media_bytes: None,
     },
     Preset {
         id: "email",
         label: "Email attachment",
         bytes: 25 * MB,
+        media_bytes: None,
     },
 ];
 
@@ -121,6 +158,17 @@ mod tests {
         assert!(parse_size("twenty").is_err());
         assert!(parse_size("20tb").is_err());
         assert!(parse_size("0").is_err());
+    }
+
+    #[test]
+    fn whatsapp_media_is_smaller_than_documents() {
+        let w = preset("whatsapp").unwrap();
+        assert_eq!(w.limit_for(Path::new("clip.MP4")), 16 * MB);
+        assert_eq!(w.limit_for(Path::new("photo.jpg")), 16 * MB);
+        assert_eq!(w.limit_for(Path::new("notes.pdf")), 2 * GB);
+        assert_eq!(w.limit_for(Path::new("folder")), 2 * GB);
+        let d = preset("discord").unwrap();
+        assert_eq!(d.limit_for(Path::new("clip.mp4")), 20 * MB);
     }
 
     #[test]

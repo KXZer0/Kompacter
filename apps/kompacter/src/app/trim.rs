@@ -188,7 +188,7 @@ impl App {
         let (a, b) = (ui.get_trim_a() as f64, ui.get_trim_b() as f64);
         let dur = c.info.duration;
         let sec = (b - a).max(0.0);
-        let target = self.target_bytes();
+        let target = self.limit_for(&c.path);
         ui.set_trim_range(format!("{sec:.1} s").into());
         ui.set_trim_a_text(clock_ms(a).into());
         ui.set_trim_b_text(clock_ms(b).into());

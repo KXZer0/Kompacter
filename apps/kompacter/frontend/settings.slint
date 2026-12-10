@@ -10,7 +10,44 @@ export struct PresetItem {
     name: string,
     note: string,
     size: string,
+    /// A lower limit for videos and pictures (WhatsApp), empty when there's none.
+    media-size: string,
     brand: string,
+}
+
+/// A preset's limit: "16 MB" next to a video and picture icon and "2 GB" next to a
+/// document icon when videos and pictures have a lower limit, else just the size.
+export component SizeLabel inherits HorizontalLayout {
+    in property <string> size;
+    in property <string> media-size;
+    in property <length> font-size: 14px;
+    in property <color> color: Theme.label-2;
+    spacing: 4px;
+    if root.media-size != "": Rectangle {
+        width: 14px;
+        Icon { d: Icons.film; size: 14px; color: root.color; y: (parent.height - self.height) / 2; }
+    }
+    if root.media-size != "": Rectangle {
+        width: 14px;
+        Icon { d: Icons.image; size: 14px; color: root.color; y: (parent.height - self.height) / 2; }
+    }
+    if root.media-size != "": Text {
+        text: root.media-size;
+        font-size: root.font-size;
+        color: root.color;
+        vertical-alignment: center;
+    }
+    if root.media-size != "": Rectangle { width: 6px; }
+    if root.media-size != "": Rectangle {
+        width: 14px;
+        Icon { d: Icons.file; size: 14px; color: root.color; y: (parent.height - self.height) / 2; }
+    }
+    Text {
+        text: root.size;
+        font-size: root.font-size;
+        color: root.color;
+        vertical-alignment: center;
+    }
 }
 
 export global Prefs {
@@ -461,11 +498,9 @@ export component SettingsView inherits Rectangle {
                         }
                     }
                     }
-                    if p.brand != "custom": Text {
-                        text: p.size;
-                        font-size: 14px;
-                        color: Theme.label-2;
-                        vertical-alignment: center;
+                    if p.brand != "custom": SizeLabel {
+                        size: p.size;
+                        media-size: p.media-size;
                     }
                     Check { on: i == root.preset-index; }
                 }
