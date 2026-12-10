@@ -127,7 +127,10 @@ fn main() -> Result<()> {
     match cli.cmd {
         Cmd::Presets => {
             for p in PRESETS {
-                println!("{:<22} {:<22} {}", p.id, p.label, human(p.bytes));
+                let media = p.media_bytes.map_or(String::new(), |m| {
+                    format!(" ({} for video, pictures and audio)", human(m))
+                });
+                println!("{:<22} {:<22} {}{media}", p.id, p.label, human(p.bytes));
             }
         }
         Cmd::Encoders => {

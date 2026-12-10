@@ -42,7 +42,7 @@ impl App {
         self.set_view(View::Reading);
 
         let engine = self.engine.clone();
-        let target = self.target_bytes();
+        let target = self.limit_for(&path);
         let opts = self.options(target);
         let weak = Rc::downgrade(self);
         let p = path.clone();
@@ -125,13 +125,19 @@ impl App {
             n => {
                 let ui = self.ui();
                 *self.current.borrow_mut() = None;
-                let target = self.target_bytes();
+                // Each file has its own limit (WhatsApp: smaller for videos and pictures).
+                let limits: Vec<u64> = files.iter().map(|(p, _)| self.limit_for(p)).collect();
+                let target = limits.iter().copied().max().unwrap_or(0);
                 let total: u64 = files.iter().map(|(_, m)| m.len()).sum();
                 ui.set_file_name(format!("{n} files").into());
                 ui.set_file_meta(bytes(total).into());
                 ui.set_file_kind("file".into());
                 ui.set_file_icon(slint::Image::default());
-                let over = files.iter().filter(|(_, m)| m.len() > target).count();
+                let over = files
+                    .iter()
+                    .zip(&limits)
+                    .filter(|((_, m), limit)| m.len() > **limit)
+                    .count();
                 ui.set_over_ok(over == 0);
                 ui.set_over_text(
                     if over == 0 {
@@ -147,7 +153,8 @@ impl App {
                 ui.set_meter_limit((target as f64 / max) as f32);
                 let rows: Vec<DiffRow> = files
                     .iter()
-                    .map(|(p, m)| {
+                    .zip(&limits)
+                    .map(|((p, m), &target)| {
                         let b = m.len();
                         let after = if b > target {
                             format!("≤ {}", bytes(target))
@@ -164,7 +171,11 @@ impl App {
                         }
                     })
                     .collect();
-                let after: u64 = files.iter().map(|(_, m)| m.len().min(target)).sum();
+                let after: u64 = files
+                    .iter()
+                    .zip(&limits)
+                    .map(|((_, m), &limit)| m.len().min(limit))
+                    .sum();
                 ui.set_sum_before(bytes(total).into());
                 ui.set_sum_after(format!("≤ {}", bytes(after)).into());
                 ui.set_diff(ModelRc::new(VecModel::from(rows)));
@@ -191,8 +202,9 @@ impl App {
         }
         let ui = self.ui();
         let prefs = self.settings.borrow().clone();
-        let target = self.target_bytes();
-        let opts = self.options(target);
+        let targets: Vec<u64> = files.iter().map(|p| self.limit_for(p)).collect();
+        let target = targets.iter().copied().max().unwrap_or(0);
+        let all_opts: Vec<_> = targets.iter().map(|&t| self.options(t)).collect();
         self.cancel.store(false, Ordering::Relaxed);
         self.started.set(Some(Instant::now()));
         ui.set_progress(0.0);
@@ -211,7 +223,7 @@ impl App {
                 let mut failed = 0;
                 let mut progress = publish_progress(ui_weak);
                 for (i, path) in files.iter().enumerate() {
-                    let mut opts = opts.clone();
+                    let mut opts = all_opts[i].clone();
                     opts.out_dir = Some(output::dir(&prefs, path)?);
                     let mut on_progress = |p: f32| progress((i as f32 + p) / n as f32);
                     match engine.compress(path, &opts, &mut on_progress, &cancel) {
@@ -294,7 +306,7 @@ impl App {
         let ui = self.ui();
         let cur = self.current.borrow();
         let Some(c) = cur.as_ref() else { return };
-        let target = self.target_bytes();
+        let target = self.limit_for(&c.path);
         let size = c.info.size_bytes;
         let folder = matches!(c.info.kind, MediaKind::Folder);
 
@@ -482,7 +494,7 @@ impl App {
         drop(cur);
 
         let prefs = self.settings.borrow().clone();
-        let target = self.target_bytes();
+        let target = self.limit_for(&path);
         let mut opts = self.options(target);
         opts.mode = mode;
         opts.split = split;
@@ -637,7 +649,7 @@ impl App {
         } else if ratio >= 1.1 {
             details.push(format!("{ratio:.1}× smaller"));
         }
-        let target = self.target_bytes();
+        let target = self.limit_for(&out.path);
         let sub = if !out.fits && can_split {
             format!("{} · too big for one file", bytes(out.output_bytes))
         } else if !out.fits && out.untouched {

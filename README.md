@@ -78,7 +78,7 @@ Until the macOS builds are notarized, macOS blocks the first start: right-click 
 
 ## Features
 
-- Fits files under a target size: Discord 20 / 50 / 500 MB, Slack 1 GB, WhatsApp 2 GB, Telegram 2 GB, Signal 100 MB, email 25 MB, or custom.
+- Fits files under a target size: Discord 20 / 50 / 500 MB, Slack 1 GB, WhatsApp 16 MB for videos and pictures and 2 GB for documents (picked by file type), Telegram 2 GB, Signal 100 MB, email 25 MB, or custom.
 - **Compression preference:** Compatibility (H.264, MP3, JPEG, Zip: plays everywhere, fastest), Balanced (the default: the most detail that still plays almost everywhere, H.264 with MP3 or Opus and pictures in their best fitting format), or Quality (AV1, Opus, WebP and 7z with slower encoder settings: the most detail per MB, for newer devices). GPU encoding and GPU drawing are separate switches. Any output format can be pinned instead of left on Automatic.
 - **Trim + compress** with live size and quality estimates while you drag the handles.
 - Videos are checked after encoding, so a result always plays and is always under the limit. A video that already fits is left untouched; one in a container chat apps dislike (MOV, MKV, WebM) is repackaged to MP4 without re-encoding.

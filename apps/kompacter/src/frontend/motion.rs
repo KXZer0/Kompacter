@@ -306,10 +306,10 @@ impl App {
             }
         });
         if back == View::Big {
-            let options = self.options(self.target_bytes());
             let refreshed = {
                 let mut current = self.current.borrow_mut();
                 current.as_mut().is_some_and(|file| {
+                    let options = self.options(self.limit_for(&file.path));
                     self.engine
                         .estimate(&file.info, &options)
                         .is_ok_and(|estimate| {

@@ -46,12 +46,30 @@ pub enum WatchEvent {
     Clip(PathBuf),
 }
 
+/// The size above which a file is too big: for documents, and for videos, pictures and
+/// audio (lower for WhatsApp).
+#[derive(Default, Clone, Copy)]
+pub struct Limit {
+    pub docs: u64,
+    pub media: u64,
+}
+
+impl Limit {
+    fn for_path(self, path: &Path) -> u64 {
+        if kompacter_core::size::is_inline_media(path) {
+            self.media
+        } else {
+            self.docs
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Config {
     pub copies: bool,
     pub folders_on: bool,
     pub folders: Vec<PathBuf>,
-    pub limit: u64,
+    pub limit: Limit,
 }
 
 /// What wakes the worker.
@@ -158,7 +176,7 @@ impl Clips {
         &mut self,
         stat: impl Fn(&Path) -> Option<(u64, SystemTime)>,
         since: SystemTime,
-        limit: u64,
+        limit: Limit,
         on_clip: impl Fn(PathBuf),
     ) {
         for path in std::mem::take(&mut self.pending) {
@@ -187,7 +205,7 @@ impl Clips {
             } else if size > 0 && state.stable < 2 {
                 state.stable += 1;
                 if state.stable == 2 {
-                    if size > limit {
+                    if size > limit.for_path(entry.key()) {
                         on_clip(entry.key().clone());
                     }
                 } else {
@@ -357,7 +375,7 @@ impl Folders {
     }
 
     /// Runs what is due, then plans the next check.
-    fn tick(&mut self, now: Instant, limit: u64, on_clip: impl Fn(PathBuf)) {
+    fn tick(&mut self, now: Instant, limit: Limit, on_clip: impl Fn(PathBuf)) {
         if self.rescan_at.is_some_and(|at| now >= at) {
             let roots = self.rescanned.clone();
             self.rescan(&roots);
@@ -499,7 +517,7 @@ impl Watch {
                             let over = files.iter().any(|p| {
                                 !ours(p)
                                     && std::fs::metadata(p)
-                                        .is_ok_and(|m| m.is_file() && m.len() > c.limit)
+                                        .is_ok_and(|m| m.is_file() && m.len() > c.limit.for_path(p))
                             });
                             if over {
                                 on_event(WatchEvent::Copied(files));
@@ -561,10 +579,34 @@ mod tests {
         // Seen twice (overlapping roots), then looked at until it holds still.
         clips.touched(path.clone());
         clips.touched(path.clone());
-        clips.check(stat, t, 10, on_clip);
-        clips.check(stat, t, 10, on_clip);
+        clips.check(
+            stat,
+            t,
+            Limit {
+                docs: 10,
+                media: 10,
+            },
+            on_clip,
+        );
+        clips.check(
+            stat,
+            t,
+            Limit {
+                docs: 10,
+                media: 10,
+            },
+            on_clip,
+        );
         assert!(events.borrow().is_empty());
-        clips.check(stat, t, 10, on_clip);
+        clips.check(
+            stat,
+            t,
+            Limit {
+                docs: 10,
+                media: 10,
+            },
+            on_clip,
+        );
         assert_eq!(events.borrow().len(), 1);
         assert!(clips.pending.is_empty());
 
@@ -572,7 +614,15 @@ mod tests {
         clips.touched(path.clone());
         clips.found(path.clone(), 50, t, t);
         for _ in 0..3 {
-            clips.check(stat, t, 10, on_clip);
+            clips.check(
+                stat,
+                t,
+                Limit {
+                    docs: 10,
+                    media: 10,
+                },
+                on_clip,
+            );
         }
         assert_eq!(events.borrow().len(), 1);
 
@@ -580,13 +630,29 @@ mod tests {
         *file.borrow_mut() = (50, t + Duration::from_secs(1));
         clips.touched(path.clone());
         for _ in 0..3 {
-            clips.check(stat, t, 10, on_clip);
+            clips.check(
+                stat,
+                t,
+                Limit {
+                    docs: 10,
+                    media: 10,
+                },
+                on_clip,
+            );
         }
         assert_eq!(*events.borrow(), [path.clone(), path.clone()]);
 
         // Deleted.
         clips.touched(path);
-        clips.check(|_| None, t, 10, on_clip);
+        clips.check(
+            |_| None,
+            t,
+            Limit {
+                docs: 10,
+                media: 10,
+            },
+            on_clip,
+        );
         assert!(clips.files.is_empty() && clips.pending.is_empty());
     }
 
@@ -601,11 +667,35 @@ mod tests {
         clips.touched(growing.clone());
         for _ in 0..5 {
             *size.borrow_mut() += 100;
-            clips.check(|_| Some((*size.borrow(), t)), t, 10, on_clip);
+            clips.check(
+                |_| Some((*size.borrow(), t)),
+                t,
+                Limit {
+                    docs: 10,
+                    media: 10,
+                },
+                on_clip,
+            );
         }
         assert!(events.borrow().is_empty());
-        clips.check(|_| Some((*size.borrow(), t)), t, 10, on_clip);
-        clips.check(|_| Some((*size.borrow(), t)), t, 10, on_clip);
+        clips.check(
+            |_| Some((*size.borrow(), t)),
+            t,
+            Limit {
+                docs: 10,
+                media: 10,
+            },
+            on_clip,
+        );
+        clips.check(
+            |_| Some((*size.borrow(), t)),
+            t,
+            Limit {
+                docs: 10,
+                media: 10,
+            },
+            on_clip,
+        );
         assert_eq!(*events.borrow(), [growing]);
 
         let old = PathBuf::from("old.mp4");
@@ -623,7 +713,10 @@ mod tests {
                     })
                 },
                 t,
-                10,
+                Limit {
+                    docs: 10,
+                    media: 10,
+                },
                 on_clip,
             );
         }
@@ -692,7 +785,17 @@ mod tests {
         assert!(folders.clips.pending.contains(&clip));
         assert!(!folders.clips.pending.contains(&deep.join("deep.mp4")));
         assert!(folders.next().is_none());
-        folders.tick(Instant::now(), 1, |_| {});
+        folders.tick(Instant::now(), Limit { docs: 1, media: 1 }, |_| {});
         assert!(folders.next().is_some());
+    }
+
+    #[test]
+    fn videos_and_documents_have_their_own_limits() {
+        let limit = Limit {
+            docs: 100,
+            media: 10,
+        };
+        assert_eq!(limit.for_path(Path::new("a.mp4")), 10);
+        assert_eq!(limit.for_path(Path::new("a.zip")), 100);
     }
 }

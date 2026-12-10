@@ -18,7 +18,7 @@ mod update;
 mod watch;
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -100,6 +100,8 @@ pub struct Target {
     pub name: String,
     pub brand: String,
     pub bytes: u64,
+    /// The lower limit for videos, pictures and audio, where there is one.
+    pub media_bytes: Option<u64>,
 }
 
 pub fn targets(custom_bytes: u64) -> Vec<Target> {
@@ -124,6 +126,7 @@ pub fn targets(custom_bytes: u64) -> Vec<Target> {
                 name: name.into(),
                 brand: brand.into(),
                 bytes: p.bytes,
+                media_bytes: p.media_bytes,
             }
         })
         .collect();
@@ -132,6 +135,7 @@ pub fn targets(custom_bytes: u64) -> Vec<Target> {
         name: "Custom".into(),
         brand: "custom".into(),
         bytes: custom_bytes,
+        media_bytes: None,
     });
     list
 }
@@ -292,30 +296,35 @@ impl App {
         self.ui.upgrade().expect("window")
     }
 
-    /// The limit to fit: the chat app's while the paste guard's bar is open, else the
-    /// user's target.
-    pub fn target_bytes(&self) -> u64 {
+    /// The limit to fit for `path`: the chat app's while the paste guard's bar is open,
+    /// else the user's target. Videos, pictures and audio can have a lower one (WhatsApp).
+    pub fn limit_for(&self, path: &Path) -> u64 {
         match self.guard_app.get() {
-            Some(app) => self.chat_limit(app),
-            None => self.user_target_bytes(),
+            Some(app) => self
+                .chat_preset(app)
+                .map_or_else(|| self.user_limit_for(path), |p| p.limit_for(path)),
+            None => self.user_limit_for(path),
         }
     }
 
-    /// A chat app's limit. Discord follows the user's Discord tier if they picked one.
-    pub fn chat_limit(&self, app: &str) -> u64 {
+    /// The chat app's preset. Discord follows the user's Discord tier if they picked one.
+    fn chat_preset(&self, app: &str) -> Option<&'static kompacter_core::size::Preset> {
         let preset = self.settings.borrow().preset.clone();
         let id = if app == "discord" && preset.starts_with("discord") {
             preset.as_str()
         } else {
             app
         };
-        PRESETS
-            .iter()
-            .find(|p| p.id == id)
+        PRESETS.iter().find(|p| p.id == id)
+    }
+
+    /// A chat app's limit for documents. Discord follows the user's Discord tier.
+    pub fn chat_limit(&self, app: &str) -> u64 {
+        self.chat_preset(app)
             .map_or_else(|| self.user_target_bytes(), |p| p.bytes)
     }
 
-    /// The target picked in the window (or Settings).
+    /// The target picked in the window (or Settings), for documents.
     pub fn user_target_bytes(&self) -> u64 {
         let s = self.settings.borrow();
         if s.preset == "custom" {
@@ -326,6 +335,39 @@ impl App {
                 .find(|p| p.id == s.preset)
                 .unwrap_or(&PRESETS[0])
                 .bytes
+        }
+    }
+
+    /// The target picked in the window (or Settings), for documents and for media.
+    pub fn user_limits(&self) -> watch::Limit {
+        let s = self.settings.borrow();
+        if s.preset == "custom" {
+            return watch::Limit {
+                docs: s.custom_bytes,
+                media: s.custom_bytes,
+            };
+        }
+        let p = PRESETS
+            .iter()
+            .find(|p| p.id == s.preset)
+            .unwrap_or(&PRESETS[0]);
+        watch::Limit {
+            docs: p.bytes,
+            media: p.media_bytes.unwrap_or(p.bytes),
+        }
+    }
+
+    /// The target picked in the window (or Settings), for this file.
+    pub fn user_limit_for(&self, path: &Path) -> u64 {
+        let s = self.settings.borrow();
+        if s.preset == "custom" {
+            s.custom_bytes
+        } else {
+            PRESETS
+                .iter()
+                .find(|p| p.id == s.preset)
+                .unwrap_or(&PRESETS[0])
+                .limit_for(path)
         }
     }
 
@@ -351,6 +393,7 @@ impl App {
                 name: t.name.as_str().into(),
                 note: SharedString::new(),
                 size: bytes(t.bytes).into(),
+                media_size: t.media_bytes.map(bytes).unwrap_or_default().into(),
                 brand: t.brand.as_str().into(),
             })
             .collect();

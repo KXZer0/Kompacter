@@ -214,7 +214,7 @@ impl App {
         let name = file_name(&path);
         self.set_tray_tip(&format!("Kompacter · shrinking {name}"));
         let prefs = self.settings.borrow().clone();
-        let target = self.user_target_bytes();
+        let target = self.user_limit_for(&path);
         let mut opts = self.options(target);
         opts.out_dir = output::dir(&prefs, &path).ok();
         let engine = self.engine.clone();
@@ -336,7 +336,7 @@ impl App {
             prefs.set_clip_folders(slint::ModelRc::new(slint::VecModel::from(shown)));
         }
 
-        let limit = self.user_target_bytes();
+        let limit = self.user_limits();
         if capabilities.global_shortcut && *self.shortcut_set.borrow() != s.shortcut {
             *self.shortcut_set.borrow_mut() = s.shortcut.clone();
             sys::set_shortcut(shortcut_keys(&s.shortcut));
