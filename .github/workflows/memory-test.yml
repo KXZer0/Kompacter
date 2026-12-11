@@ -9,18 +9,17 @@ name: Memory test
 # alone add memory, or if it ends up more than its warm-up above where it started. The
 # limits are the same on every platform. See apps/kompacter/src/app/selftest.rs and
 # tools/selftest/run.sh.
+# Runs on pull requests only: what's merged was already tested there, and a release tag
+# (release.yml) builds from main. Run it by hand from the Actions tab if main ever needs it.
 on:
   pull_request:
-    paths: &code
+    paths:
       - apps/**
       - crates/**
       - Cargo.lock
       - tools/selftest/**
       - .github/workflows/memory-test.yml
       - .github/actions/**
-  push:
-    branches: [main]
-    paths: *code
   workflow_dispatch:
 
 permissions:

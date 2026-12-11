@@ -825,7 +825,9 @@ static INPUT_THREAD: AtomicU32 = AtomicU32::new(0);
 static GUARD_LIMIT: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Clipboard sequence number and limit → the too-big files on it (empty: none), so
 /// repeated Ctrl+V doesn't read the clipboard each time.
-static GUARD_SEEN: Mutex<Option<(u32, u64, Vec<PathBuf>)>> = Mutex::new(None);
+/// Clipboard change count, the limits it was checked against, and the too-big files.
+type Seen = (u32, (u64, Option<u64>), Vec<PathBuf>);
+static GUARD_SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
 const WM_APP: u32 = 0x8000;
 const MSG_SHORTCUT: u32 = WM_APP + 1;
@@ -923,15 +925,21 @@ pub fn set_guard(on: bool, discord_limit: u64) {
 }
 
 /// The chat app in front, and its limit in bytes.
-fn chat_in_front(h: windows_sys::Win32::Foundation::HWND) -> Option<(&'static str, u64)> {
+fn chat_in_front(
+    h: windows_sys::Win32::Foundation::HWND,
+) -> Option<(&'static str, kompacter_core::size::Preset)> {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
     let mut title = [0u16; 256];
     let n = unsafe { GetWindowTextW(h, title.as_mut_ptr(), title.len() as i32) };
     let title = String::from_utf16_lossy(&title[..n.max(0) as usize]);
     let app = super::chat_app(&window_executable(h).unwrap_or_default(), &title)?;
     let limit = match app {
-        "discord" => GUARD_LIMIT.load(Ordering::SeqCst),
-        id => kompacter_core::size::preset(id)?.bytes,
+        "discord" => kompacter_core::size::Preset {
+            bytes: GUARD_LIMIT.load(Ordering::SeqCst),
+            media_bytes: None,
+            ..*kompacter_core::size::preset("discord")?
+        },
+        id => *kompacter_core::size::preset(id)?,
     };
     Some((app, limit))
 }
@@ -964,20 +972,21 @@ fn window_executable(h: windows_sys::Win32::Foundation::HWND) -> Option<String> 
 }
 
 /// The files on the clipboard if any of them is over `limit` (else empty).
-fn too_big_on_clipboard(limit: u64) -> Vec<PathBuf> {
+fn too_big_on_clipboard(limit: kompacter_core::size::Preset) -> Vec<PathBuf> {
     let seq = clipboard_seq();
+    let key = (limit.bytes, limit.media_bytes);
     let mut seen = GUARD_SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((s, l, files)) = seen.as_ref() {
-        if *s == seq && *l == limit {
+        if *s == seq && *l == key {
             return files.clone();
         }
     }
     let files = clipboard_files();
     let over = files
         .iter()
-        .any(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > limit));
+        .any(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > limit.limit_for(p)));
     let files = if over { files } else { Vec::new() };
-    *seen = Some((seq, limit, files.clone()));
+    *seen = Some((seq, key, files.clone()));
     files
 }
 

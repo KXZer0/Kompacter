@@ -255,7 +255,9 @@ mod imp {
     /// `set_guard` has been called before (the first call is the app starting).
     static GUARD_SET: AtomicBool = AtomicBool::new(false);
     /// Clipboard change count and limit → the too-big files on it (empty: none).
-    static GUARD_SEEN: Mutex<Option<(u32, u64, Vec<PathBuf>)>> = Mutex::new(None);
+    /// Clipboard change count, the limits it was checked against, and the too-big files.
+    type Seen = (u32, (u64, Option<u64>), Vec<PathBuf>);
+    static GUARD_SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
     thread_local! {
         /// The registered hot key (main thread only).
@@ -478,28 +480,33 @@ mod imp {
         let bundle = front.bundleIdentifier()?.to_string();
         let app = mac_chat_app(&bundle, || window_title(pid))?;
         let limit = match app {
-            "discord" => GUARD_LIMIT.load(Ordering::SeqCst),
-            id => kompacter_core::size::preset(id)?.bytes,
+            "discord" => kompacter_core::size::Preset {
+                bytes: GUARD_LIMIT.load(Ordering::SeqCst),
+                media_bytes: None,
+                ..*kompacter_core::size::preset("discord")?
+            },
+            id => *kompacter_core::size::preset(id)?,
         };
         let files = too_big_on_clipboard(limit);
         (!files.is_empty()).then_some((files, pid, app))
     }
 
     /// The files on the clipboard if any of them is over `limit` (else empty).
-    fn too_big_on_clipboard(limit: u64) -> Vec<PathBuf> {
+    fn too_big_on_clipboard(limit: kompacter_core::size::Preset) -> Vec<PathBuf> {
         let seq = crate::platform::clipboard_seq();
+        let key = (limit.bytes, limit.media_bytes);
         let mut seen = GUARD_SEEN.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((s, l, files)) = seen.as_ref() {
-            if *s == seq && *l == limit {
+            if *s == seq && *l == key {
                 return files.clone();
             }
         }
         let files = crate::platform::clipboard_files();
-        let over = files
-            .iter()
-            .any(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > limit));
+        let over = files.iter().any(|p| {
+            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > limit.limit_for(p))
+        });
         let files = if over { files } else { Vec::new() };
-        *seen = Some((seq, limit, files.clone()));
+        *seen = Some((seq, key, files.clone()));
         files
     }
 

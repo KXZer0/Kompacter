@@ -1,17 +1,17 @@
 name: CI
 
+# Runs on pull requests only: what's merged was already tested there, and a release tag
+# (release.yml) builds from main. Run it by hand from the Actions tab if main ever needs it.
 on:
-  push:
-    branches: [main]
+  pull_request:
     # Markdown files and the README's demo recordings alone don't run this.
     # settings.gif stays in: crates/kompacter-core/tests/image_candidates.rs reads it.
-    paths: &code
+    paths:
       - "**"
       - "!**.md"
       - "!docs/media/**"
       - "docs/media/settings.gif"
-  pull_request:
-    paths: *code
+  workflow_dispatch:
 
 # A newer push to the same pull request cancels this run, so only the latest commit is
 # tested. Pushes to main, tags, schedules and manual runs get a group of their own (the

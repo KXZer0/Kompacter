@@ -10,7 +10,52 @@ export struct PresetItem {
     name: string,
     note: string,
     size: string,
+    /// A lower limit for videos and pictures (WhatsApp), empty when there's none.
+    media-size: string,
     brand: string,
+}
+
+/// A preset's limit. When videos and pictures have a lower one (WhatsApp) it is one
+/// small line: a video/picture icon and "16 MB", a divider, "2 GB" and a document icon.
+/// Otherwise it is just the size.
+export component SizeLabel inherits HorizontalLayout {
+    in property <string> size;
+    in property <string> media-size;
+    in property <length> font-size: 14px;
+    in property <color> color: Theme.label-2;
+    property <bool> split: root.media-size != "";
+    property <length> small: root.font-size - 1px;
+    horizontal-stretch: 0;
+    spacing: 3px;
+    if root.split: Rectangle {
+        width: root.small;
+        Icon { d: Icons.film; size: root.small; line: 1.25px; color: root.color; y: (parent.height - self.height) / 2; }
+    }
+    if root.split: Text {
+        text: root.media-size;
+        font-size: root.small;
+        color: root.color;
+        vertical-alignment: center;
+    }
+    if root.split: Rectangle {
+        width: 9px;
+        Rectangle {
+            width: 1px;
+            height: root.small + 2px;
+            background: root.color;
+            opacity: 0.45;
+        }
+    }
+    Text {
+        text: root.size;
+        font-size: root.split ? root.small : root.font-size;
+        color: root.color;
+        vertical-alignment: center;
+    }
+    if root.split: Rectangle {
+        width: root.small;
+        Icon { d: Icons.file; size: root.small; line: 1.25px; color: root.color; y: (parent.height - self.height) / 2; }
+    }
 }
 
 export global Prefs {
@@ -461,11 +506,9 @@ export component SettingsView inherits Rectangle {
                         }
                     }
                     }
-                    if p.brand != "custom": Text {
-                        text: p.size;
-                        font-size: 14px;
-                        color: Theme.label-2;
-                        vertical-alignment: center;
+                    if p.brand != "custom": SizeLabel {
+                        size: p.size;
+                        media-size: p.media-size;
                     }
                     Check { on: i == root.preset-index; }
                 }

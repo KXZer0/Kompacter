@@ -8,7 +8,7 @@
 import { Theme, Fx, Icon, AppLogo, Btn, IconBtn, Kbd, Switch, Seg, Appear, Tip, Dropdown } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Mood, Blob, DropZone, Squeeze, Sparks } from "stage.slint";
-import { Prefs, SettingsView, PresetItem } from "settings.slint";
+import { Prefs, SettingsView, PresetItem, SizeLabel } from "settings.slint";
 import { FeatureDemo } from "demo.slint";
 import { CompressionPreference } from "compression-preference.slint";
 
@@ -595,11 +595,11 @@ export component AppWindow inherits Window {
                                     vertical-alignment: center;
                                     horizontal-stretch: 1;
                                 }
-                                Text {
-                                    text: p.size;
+                                SizeLabel {
+                                    size: p.size;
+                                    media-size: p.media-size;
                                     font-size: 12px;
                                     color: row-ta.has-hover ? #ffffffd9 : Theme.label-2;
-                                    vertical-alignment: center;
                                 }
                             }
                             row-ta := TouchArea {
