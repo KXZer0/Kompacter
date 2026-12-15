@@ -20,7 +20,7 @@ crc32fast = "1"
 # Shrinking pictures inside PDFs (no extras).
 lopdf = { version = "0.48", default-features = false }
 # 7z archives (LZMA2), for the "7z" archive format. Compression only.
-sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "util"] }
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress", "util"] }
 # GIFs: gifski (AGPL-3.0-or-later) with libimagequant palettes (GPL-3.0-or-later). The
 # library only, without its command-line tool or ffmpeg bindings; ffmpeg still decodes, as
 # a separate program. "gifsicle" is its lossy LZW compression, plain Rust.
@@ -33,7 +33,7 @@ rgb = { version = "0.8.50", default-features = false, features = ["bytemuck"] }
 zenjpeg = { version = "0.8.4", default-features = false, features = ["trellis"] }
 # WebP encoded here too (pure Rust, same authors and licence as zenjpeg), so every
 # platform makes WebPs whatever its ffmpeg was built with (Homebrew's has no libwebp).
-zenwebp = { version = "0.4.6", default-features = false, features = ["std", "fast-yuv"] }
+zenwebp = { version = "0.5.0", default-features = false, features = ["std", "fast-yuv"] }
 # The encoders' cancellation trait, so a cancelled job stops mid-encode.
 enough = { version = "0.4", default-features = false }
 
