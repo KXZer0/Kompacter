@@ -19,9 +19,9 @@ use super::{format, kind_name, output, run, App, Current};
 
 /// How long the press's finale plays before the result shows (`Squeeze` in stage.slint:
 /// flat at 110 ms, lets go at 410 ms, the blob about round again by 960 ms).
-const FINALE: Duration = Duration::from_millis(960);
+pub(super) const FINALE: Duration = Duration::from_millis(960);
 /// Without the finale: the press finishes closing.
-const CLOSE: Duration = Duration::from_millis(420);
+pub(super) const CLOSE: Duration = Duration::from_millis(420);
 
 impl App {
     /// Read an incoming file and show its size and compression options.
@@ -112,193 +112,21 @@ impl App {
         {
             return;
         }
-        let mut files: Vec<_> = files
-            .into_iter()
-            .filter_map(|path| std::fs::metadata(&path).ok().map(|m| (path, m)))
-            .collect();
+        let mut files: Vec<PathBuf> = files.into_iter().filter(|p| p.exists()).collect();
         if replace && !files.is_empty() && (self.quick.get() || self.view() != View::Idle) {
             self.another();
         }
         match files.len() {
             0 => {}
-            1 => self.open(files.remove(0).0),
-            n => {
+            1 => self.open(files.remove(0)),
+            _ => {
                 let ui = self.ui();
                 *self.current.borrow_mut() = None;
-                // Each file has its own limit (WhatsApp: smaller for videos and pictures).
-                let limits: Vec<u64> = files.iter().map(|(p, _)| self.limit_for(p)).collect();
-                let target = limits.iter().copied().max().unwrap_or(0);
-                let total: u64 = files.iter().map(|(_, m)| m.len()).sum();
-                ui.set_file_name(format!("{n} files").into());
-                ui.set_file_meta(bytes(total).into());
-                ui.set_file_kind("file".into());
-                ui.set_file_icon(slint::Image::default());
-                let over = files
-                    .iter()
-                    .zip(&limits)
-                    .filter(|((_, m), limit)| m.len() > **limit)
-                    .count();
-                ui.set_over_ok(over == 0);
-                ui.set_over_text(
-                    if over == 0 {
-                        "All fit".to_string()
-                    } else {
-                        format!("{over} of {n} too big")
-                    }
-                    .into(),
-                );
-                let largest = files.iter().map(|(_, m)| m.len()).max().unwrap_or(0);
-                let max = largest.max(target) as f64 * 1.08;
-                ui.set_meter_fill((largest as f64 / max) as f32);
-                ui.set_meter_limit((target as f64 / max) as f32);
-                let rows: Vec<DiffRow> = files
-                    .iter()
-                    .zip(&limits)
-                    .map(|((p, m), &target)| {
-                        let b = m.len();
-                        let after = if b > target {
-                            format!("≤ {}", bytes(target))
-                        } else {
-                            bytes(b)
-                        };
-                        DiffRow {
-                            depth: 0,
-                            icon: if m.is_dir() { "dir" } else { "file" }.into(),
-                            label: file_name(p).into(),
-                            before: bytes(b).into(),
-                            changed: b > target,
-                            after: after.into(),
-                        }
-                    })
-                    .collect();
-                let after: u64 = files
-                    .iter()
-                    .zip(&limits)
-                    .map(|((_, m), &limit)| m.len().min(limit))
-                    .sum();
-                ui.set_sum_before(bytes(total).into());
-                ui.set_sum_after(format!("≤ {}", bytes(after)).into());
-                ui.set_diff(ModelRc::new(VecModel::from(rows)));
-                ui.set_diff_open(true);
-                ui.set_compress_label(format!("Compress all {n}").into());
-                ui.set_can_trim(false);
-                ui.set_trim_first(false);
-                ui.set_split_count(0);
-                ui.set_split_file(false);
-                ui.set_foot_text(slint::SharedString::new());
                 ui.set_chomp(ui.get_chomp() + 1);
-                *self.batch.borrow_mut() = files.into_iter().map(|(p, _)| p).collect();
-                self.set_view(View::Big);
+                *self.batch.borrow_mut() = files;
+                self.show_batch();
             }
         }
-    }
-
-    /// Compress every file in the batch to the limit, one after another, then copy them
-    /// all together. A file that can't fit is skipped and counted.
-    pub fn compress_batch(self: &Rc<Self>) {
-        let files = self.batch.borrow().clone();
-        if files.is_empty() || self.started.get().is_some() {
-            return;
-        }
-        let ui = self.ui();
-        let prefs = self.settings.borrow().clone();
-        let targets: Vec<u64> = files.iter().map(|p| self.limit_for(p)).collect();
-        let target = targets.iter().copied().max().unwrap_or(0);
-        let all_opts: Vec<_> = targets.iter().map(|&t| self.options(t)).collect();
-        self.cancel.store(false, Ordering::Relaxed);
-        self.started.set(Some(Instant::now()));
-        ui.set_progress(0.0);
-        ui.set_busy_left(Default::default());
-        self.set_view(View::Busy);
-        self.start_eta();
-
-        let engine = self.engine.clone();
-        let cancel = self.cancel.clone();
-        let ui_weak = self.ui.clone();
-        let weak = Rc::downgrade(self);
-        let n = files.len();
-        run(
-            move || {
-                let mut made = Vec::new();
-                let mut failed = 0;
-                let mut progress = publish_progress(ui_weak);
-                for (i, path) in files.iter().enumerate() {
-                    let mut opts = all_opts[i].clone();
-                    opts.out_dir = Some(output::dir(&prefs, path)?);
-                    let mut on_progress = |p: f32| progress((i as f32 + p) / n as f32);
-                    match engine.compress(path, &opts, &mut on_progress, &cancel) {
-                        Ok(out) if out.fits => made.push(out.path),
-                        Err(kompacter_core::Error::Cancelled) => return Err(String::new()),
-                        Err(kompacter_core::Error::Io(error)) => return Err(error.to_string()),
-                        _ => failed += 1,
-                    }
-                }
-                let copied = !made.is_empty() && sys::copy_files(&made).is_ok();
-                if let Some(last) = made.last() {
-                    output::clean(Some(last));
-                }
-                Ok((made, failed, copied))
-            },
-            move |r| {
-                // The job's buffers are free now, however it ended.
-                sys::release_memory();
-                let Some(app) = weak.upgrade() else { return };
-                ETA.with(|e| *e.borrow_mut() = None);
-                let ui = app.ui();
-                let (made, failed, copied) = match r {
-                    Ok(result) => result,
-                    Err(_) if app.cancel.load(Ordering::Relaxed) => {
-                        app.started.set(None);
-                        let files = app.batch.borrow().clone();
-                        app.set_view(View::Big);
-                        app.open_many(files);
-                        return;
-                    }
-                    Err(error) => {
-                        app.fail(&error);
-                        return;
-                    }
-                };
-                ui.set_progress(1.0);
-                ui.set_squeeze(1.0);
-                let ok = !made.is_empty();
-                // It worked: the press flattens the blob and lets go before the result.
-                let finale = ok && app.rich;
-                ui.set_finish(finale);
-                let title = match (ok, copied) {
-                    (false, _) => "Still too big".to_string(),
-                    (true, true) => format!("Copied {} files", made.len()),
-                    (true, false) => format!("Saved {} files", made.len()),
-                };
-                let sub = if ok && !copied {
-                    "Couldn't copy files. Open the output folder.".into()
-                } else if failed > 0 {
-                    format!("{failed} of {n} couldn't fit")
-                } else {
-                    format!("Each under {}", bytes(target))
-                };
-                let weak = Rc::downgrade(&app);
-                let delay = if finale { FINALE } else { CLOSE };
-                slint::Timer::single_shot(delay, move || {
-                    let Some(app) = weak.upgrade() else { return };
-                    app.started.set(None);
-                    let ui = app.ui();
-                    ui.set_done_ok(ok);
-                    ui.set_done_split(false);
-                    ui.set_done_title(title.into());
-                    ui.set_done_sub(sub.into());
-                    *app.result.borrow_mut() = made.first().cloned();
-                    app.batch.borrow_mut().clear();
-                    app.set_view(View::Done);
-                    if ok {
-                        ui.set_hop(ui.get_hop() + 1);
-                    }
-                    if !app.guard_done(ok && copied) && copied {
-                        app.auto_hide_result();
-                    }
-                });
-            },
-        );
     }
 
     /// "Too big" screen: what the file is, how far over, and what Compress will do.
@@ -541,7 +369,7 @@ impl App {
                 // The job's buffers are free now, however it ended.
                 sys::release_memory();
                 let Some(app) = weak.upgrade() else { return };
-                ETA.with(|e| *e.borrow_mut() = None);
+                app.stop_eta();
                 match r {
                     Ok((out, copied)) => {
                         let ui = app.ui();
@@ -585,7 +413,7 @@ impl App {
     /// "About 40 s left": counts down smoothly instead of jumping with every estimate.
     /// The raw estimate is noisy, so the shown value ticks down with the clock and only
     /// drifts toward the estimate.
-    fn start_eta(self: &Rc<Self>) {
+    pub(super) fn start_eta(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         let timer = slint::Timer::default();
         let shown = std::cell::Cell::new(None::<f64>);
@@ -620,6 +448,10 @@ impl App {
         );
         // Keep the timer alive for this run; it ends itself when the view changes.
         ETA.with(|e| *e.borrow_mut() = Some(timer));
+    }
+
+    pub(super) fn stop_eta(&self) {
+        ETA.with(|e| *e.borrow_mut() = None);
     }
 
     fn done(self: &Rc<Self>, out: Outcome, copied: bool, height: Option<u32>, mode: Mode) {
@@ -699,14 +531,14 @@ impl App {
 
     pub fn fail(&self, e: &str) {
         self.started.set(None);
-        ETA.with(|t| *t.borrow_mut() = None);
+        self.stop_eta();
         let ui = self.ui();
         ui.set_error_text(e.into());
         self.set_view(View::Error);
     }
 }
 
-fn publish_progress(ui: slint::Weak<AppWindow>) -> impl FnMut(f32) {
+pub(super) fn publish_progress(ui: slint::Weak<AppWindow>) -> impl FnMut(f32) {
     let latest = Arc::new(Mutex::new(None));
     let mut last_step = -1;
     let mut last_sent = None::<Instant>;

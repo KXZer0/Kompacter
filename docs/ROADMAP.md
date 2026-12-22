@@ -9,7 +9,53 @@
 | 2. App shell | Native tray app (Slint, no web view): popup, drag & drop, result on clipboard, settings | **Rewritten natively**, testing |
 | 3. Triggers | Right-click menu, hotkey, paste guard, heads-up on copy, per-app profiles | Hotkey, paste guard (Discord, Slack, WhatsApp, Telegram, Signal, each with its own limit), heads-up on copy **built**, testing |
 | 4. Trimmer + extras | Live trimmer, GPU encoding, GIFs, pre-compress on copy, clip-folder watcher, queue | Trimmer, GPU, GIFs, clip-folder watcher **built** |
-| 5. Release | Signed per-user installer, auto-update, macOS/Linux builds | Per-user installer and auto-update **built**; code signing to do; macOS/Linux later |
+| 5. Release | Signed per-user installer, auto-update, macOS/Linux builds | Per-user installer, auto-update and macOS/Linux builds **built**; code signing to do |
+
+## Version 1
+
+**v1 ships when this is true: put in anything, pick a limit, and what comes out is under it,
+or Kompacter says plainly why it can't be.** New features wait until then.
+
+### Before v1
+
+1. **Prove the promise for every kind of file.** One table of real files (video, audio,
+   photos, PNG, GIF, PDF, Office, archives, folders, 3D models), each run against a generous,
+   a tight and an unreasonable limit. Every run ends under the limit, in parts that each are,
+   or with a clear reason. Never over it, never a file that won't open.
+2. **Big photos.** 50 MP photos do fit (6.6 MB → 2 MB, or 60 KB when asked, in about 3 s and
+   280 MB of memory), but every photo is first scaled to 4096 px even when the limit leaves
+   room. Keep the original size when it fits; mind the memory that takes.
+3. **"Make it smaller anyway".** Files already under the limit are left alone and the way to
+   shrink them is to pick a lower limit. Decide whether that needs a button of its own.
+4. **Real machines.** [TESTING.md](TESTING.md) on Windows 10, Windows 11, one replacement
+   shell, macOS, and Linux on both Wayland and X11. CI builds all of them, but nobody has
+   ticked the list.
+5. **Memory on macOS.** The hidden app went from 25 to 54 MB over four rounds of the memory
+   test (Windows: 7 to 12 MB). It slows down each round; find out if it stops.
+6. **Signing.** Windows code signing and Apple notarization, so the first thing a new user
+   sees isn't a warning.
+
+### After v1: converting between formats
+
+Worth doing, and cheap to run: FFmpeg already ships with Kompacter, and the engine already
+picks between H.264/H.265/AV1, MP3/Opus and JPEG/WebP. Most of the work is a "no limit, best
+quality" path next to "fit under a limit", and keeping the choice small.
+
+- **One quiet action, "Convert to…", on the screen a file opens on.** Compressing stays the
+  main button. Nobody who only wants a smaller file has to read anything new.
+- **A few plain choices for the kind of file**, never a codec list:
+
+  | File | Choices |
+  |---|---|
+  | Video | MP4 (plays everywhere) · GIF · Just the sound (MP3) |
+  | Sound | MP3 · WAV |
+  | Picture | JPG · PNG · WebP |
+
+- **Copy instead of encoding when the streams allow it** (MKV → MP4 is often instant).
+- **No full FFmpeg front end**: no bitrates, filters or command line. People who want those
+  have HandBrake and FFmpeg itself, and it would cost Kompacter the reason to use it.
+- **Check first** that the encoders the bundled builds carry cover the table on all three
+  systems, and that several files at once follow the same choice.
 
 ## Living in the tray
 
@@ -78,6 +124,20 @@ Not doing: intercepting drag-and-drop into Discord, hooking its upload dialog, o
 - **Flyout size:** one fixed base size for all quick states; only Settings, the folder queue and the trimmer extend.
 - **Theme:** Kompacter blue by default, plus a Discord-style palette. Light/dark follows Windows.
   Auto-matching Discord's own theme is best effort: Discord keeps its theme in synced account settings, which we won't read (no tokens). Options to explore: Discord's "sync with computer" default (= follow Windows), or sampling the Discord window's background colour.
+
+- **UI toolkit: stay with Slint** (looked at December 2026). On Windows, with CPU drawing,
+  our memory test counts 7 MB at the start, 11 to 12 MB hidden after work, and no CPU while
+  hidden. Compressing a big photo takes a few hundred, whatever draws the window.
+  [cpui](https://github.com/DEEIX-AI/cpui) is the one to watch: it also draws on the CPU and has
+  the parts Kompacter needs (tray, shortcuts, see-through windows, file drops). In its
+  authors' own comparison an idle window takes 28 MB against 52 MB for Slint's software
+  drawing and 75 MB for its OpenGL drawing (counted differently from ours, so the two sets
+  don't compare), which could matter on macOS and Linux, where Kompacter uses OpenGL. But it is
+  young, and moving means writing the whole interface again. gpui draws on the GPU, the
+  same comparison gives it 52 MB idle and 167 MB while redrawing, and GPU drawing already
+  costs Kompacter about 300 MB on Windows when switched on.
+- **Who draws the panel's edge**: Kompacter under Explorer, otherwise the system or shell
+  (see "The panel's window" in [ARCHITECTURE.md](ARCHITECTURE.md)). No code for any one shell.
 
 ## Open decisions
 

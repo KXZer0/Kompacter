@@ -502,6 +502,31 @@ pub fn anchor() -> Option<super::Anchor> {
     x11_anchor(&conn, screen)
 }
 
+/// Without a compositor (a bare window manager on X11) nothing blends a clear window with
+/// what's behind it: the space around a floating card would be black.
+pub fn frame() -> super::Frame {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return super::Frame::Floating; // Wayland compositors always blend.
+    }
+    match x11rb::connect(None) {
+        Ok((conn, screen)) if !x11_composited(&conn, screen) => super::Frame::Window,
+        _ => super::Frame::Floating,
+    }
+}
+
+/// Whether a compositing manager runs on this screen: it owns `_NET_WM_CM_S<screen>`.
+fn x11_composited(conn: &impl x11rb::connection::Connection, screen: usize) -> bool {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    let owner = || {
+        let name = format!("_NET_WM_CM_S{screen}");
+        let atom = conn.intern_atom(false, name.as_bytes()).ok()?;
+        let atom = atom.reply().ok()?.atom;
+        Some(conn.get_selection_owner(atom).ok()?.reply().ok()?.owner)
+    };
+    // If the server won't say, assume there is one, as on every full desktop.
+    owner().is_none_or(|window| window != x11rb::NONE)
+}
+
 fn x11_anchor(conn: &impl x11rb::connection::Connection, screen: usize) -> Option<super::Anchor> {
     use x11rb::protocol::randr::ConnectionExt as _;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};

@@ -78,6 +78,9 @@ pub struct Options {
     pub trim: Option<Trim>,
     /// Where results go. Defaults to the input's folder.
     pub out_dir: Option<PathBuf>,
+    /// The result's name, without `.kompacter` and the extension. Defaults to the input's.
+    /// Files with the same name going to one folder need different ones.
+    pub out_name: Option<String>,
     pub speed: Speed,
     /// Use a hardware encoder when one works (falls back to CPU on any failure).
     pub gpu: bool,
@@ -97,6 +100,7 @@ impl Options {
             mode: Mode::Fit,
             trim: None,
             out_dir: None,
+            out_name: None,
             speed: Speed::Balanced,
             gpu: true,
             split: false,
@@ -521,7 +525,7 @@ impl Engine {
             }
         }
 
-        let out_base = out_base(path, opts.out_dir.as_deref())?;
+        let out_base = out_base(path, opts.out_dir.as_deref(), opts.out_name.as_deref())?;
         let encoders = || {
             if opts.gpu {
                 self.hw_encoders_for_job(opts.video_codec, cancel)
@@ -682,8 +686,20 @@ fn resolve_trim(info: &MediaInfo, trim: Option<Trim>) -> Result<Option<Trim>> {
     }
 }
 
+/// The name a result gets from its input: without the extension, or a folder's full name.
+pub fn result_name(input: &Path) -> String {
+    if input.is_dir() {
+        jobs::name_of(input)
+    } else {
+        input
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+}
+
 /// `<out_dir or input folder>/<name>.kompacter` (each job adds its own extension).
-fn out_base(input: &Path, out_dir: Option<&Path>) -> Result<PathBuf> {
+fn out_base(input: &Path, out_dir: Option<&Path>, name: Option<&str>) -> Result<PathBuf> {
     let dir = match out_dir {
         Some(d) => d.to_path_buf(),
         None => input
@@ -693,13 +709,6 @@ fn out_base(input: &Path, out_dir: Option<&Path>) -> Result<PathBuf> {
             .unwrap_or_else(|| PathBuf::from(".")),
     };
     std::fs::create_dir_all(&dir)?;
-    let stem = if input.is_dir() {
-        jobs::name_of(input)
-    } else {
-        input
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    };
-    Ok(dir.join(format!("{stem}.kompacter")))
+    let name = name.map_or_else(|| result_name(input), str::to_owned);
+    Ok(dir.join(format!("{name}.kompacter")))
 }
