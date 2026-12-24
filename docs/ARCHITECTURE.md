@@ -113,6 +113,12 @@ message (`Preset::shared`, email) the files divide it, and what a small one leav
 rest (`size::Budget`). Results with the same name are numbered, and a file that can't be read
 is counted, not the end of the others.
 
+### Files that already fit
+
+They're copied as they are, and the main button says Copy. "Make smaller anyway"
+(`Options::smaller`) fits a file under half its own size, or four fifths when half isn't
+possible, and never over the limit. If neither works, the file comes back untouched.
+
 ### Keeping it light
 
 - Hidden in the tray, nothing redraws and no timer runs (the clipboard check for "copied

@@ -6,8 +6,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use kompacter_core::probe::video_extension;
 use kompacter_core::size::Budget;
 use kompacter_core::{Engine, Error, Options};
 use slint::{ModelRc, VecModel};
@@ -33,6 +34,8 @@ struct Made {
     failed: usize,
     /// "Replace the original" was on, but these stayed beside their results.
     not_replaced: usize,
+    /// Files copied as they are.
+    untouched: usize,
     /// Sizes of the files that worked, before and after.
     before: u64,
     after: u64,
@@ -110,7 +113,16 @@ impl App {
         ui.set_sum_after(format!("≤ {}", bytes(after)).into());
         ui.set_diff(ModelRc::new(VecModel::from(rows)));
         ui.set_diff_open(true);
-        ui.set_compress_label(format!("Compress all {n}").into());
+        // Files that fit as they are only get copied, and the button says so. (A video that
+        // fits may still be converted to play everywhere, and a folder is packed.)
+        let copy_only = over == 0
+            && !files
+                .iter()
+                .any(|(path, _, dir)| *dir || video_extension(path));
+        let verb = if copy_only { "Copy" } else { "Compress" };
+        ui.set_compress_label(format!("{verb} all {n}").into());
+        ui.set_copy_only(copy_only);
+        ui.set_can_shrink(over == 0 && self.can_shrink(total));
         ui.set_can_trim(false);
         ui.set_trim_first(false);
         ui.set_split_count(0);
@@ -120,8 +132,9 @@ impl App {
     }
 
     /// Compress every file in the batch, one after another, then copy them all together.
-    /// A file that can't fit or be read is skipped and counted.
-    pub fn compress_batch(self: &Rc<Self>) {
+    /// A file that can't fit or be read is skipped and counted. `smaller` shrinks files that
+    /// already fit too.
+    pub fn compress_batch(self: &Rc<Self>, smaller: bool) {
         let files = self.batch.borrow().clone();
         if files.is_empty() || self.started.get().is_some() {
             return;
@@ -131,19 +144,28 @@ impl App {
         let limits: Vec<u64> = files.iter().map(|p| self.limit_for(p)).collect();
         let target = limits.iter().copied().max().unwrap_or(0);
         let shared = self.limit_is_shared();
-        let options: Vec<Options> = limits.iter().map(|&t| self.options(t)).collect();
+        let options: Vec<Options> = limits
+            .iter()
+            .map(|&target| Options {
+                smaller,
+                ..self.options(target)
+            })
+            .collect();
+        // Only copying: nothing for the press to do.
+        let quick = ui.get_copy_only() && !smaller;
         self.cancel.store(false, Ordering::Relaxed);
         self.started.set(Some(Instant::now()));
         ui.set_progress(0.0);
         ui.set_busy_left(Default::default());
-        self.set_view(View::Busy);
-        self.start_eta();
+        if !quick {
+            self.set_view(View::Busy);
+            self.start_eta();
+        }
 
         let engine = self.engine.clone();
         let cancel = self.cancel.clone();
         let mut progress = publish_progress(self.ui.clone());
         let weak = Rc::downgrade(self);
-        let n = files.len();
         run(
             move || {
                 let budget = shared.then_some(target);
@@ -168,7 +190,9 @@ impl App {
                 let Some(app) = weak.upgrade() else { return };
                 app.stop_eta();
                 match r {
-                    Ok((made, copied)) => app.batch_done(made, copied, n, target, shared),
+                    Ok((made, copied)) => {
+                        app.batch_done(made, copied, target, shared, smaller, quick)
+                    }
                     Err(_) if app.cancel.load(Ordering::Relaxed) => {
                         app.started.set(None);
                         app.show_batch();
@@ -179,32 +203,48 @@ impl App {
         );
     }
 
-    fn batch_done(self: &Rc<Self>, made: Made, copied: bool, n: usize, target: u64, shared: bool) {
+    fn batch_done(
+        self: &Rc<Self>,
+        made: Made,
+        copied: bool,
+        target: u64,
+        shared: bool,
+        smaller: bool,
+        quick: bool,
+    ) {
         let ui = self.ui();
         ui.set_progress(1.0);
         ui.set_squeeze(1.0);
         let ok = !made.files.is_empty();
         // It worked: the press flattens the blob and lets go before the result.
-        let finale = ok && self.rich;
+        let finale = ok && !quick && self.rich;
         ui.set_finish(finale);
         let title = match (ok, copied) {
             (false, _) => "Still too big".to_string(),
             (true, true) => format!("Copied {} files", made.files.len()),
             (true, false) => format!("Saved {} files", made.files.len()),
         };
-        let sub = summary(&made, copied, n, target, shared);
+        let sub = summary(&made, copied, target, shared, smaller);
+        let shrink = made.all_untouched() && copied && !smaller && self.can_shrink(made.before);
         let weak = Rc::downgrade(self);
-        let delay = if finale { FINALE } else { CLOSE };
+        let delay = match (quick, finale) {
+            (true, _) => Duration::ZERO,
+            (false, true) => FINALE,
+            (false, false) => CLOSE,
+        };
         slint::Timer::single_shot(delay, move || {
             let Some(app) = weak.upgrade() else { return };
             app.started.set(None);
             let ui = app.ui();
             ui.set_done_ok(ok);
             ui.set_done_split(false);
+            ui.set_done_shrink(shrink);
             ui.set_done_title(title.into());
             ui.set_done_sub(sub.into());
             *app.result.borrow_mut() = made.files.first().cloned();
-            app.batch.borrow_mut().clear();
+            if !shrink {
+                app.batch.borrow_mut().clear();
+            }
             app.set_view(View::Done);
             if ok {
                 ui.set_hop(ui.get_hop() + 1);
@@ -216,17 +256,28 @@ impl App {
     }
 }
 
+impl Made {
+    /// Every file came through as it was.
+    fn all_untouched(&self) -> bool {
+        self.failed == 0 && !self.files.is_empty() && self.untouched == self.files.len()
+    }
+}
+
 /// The line under the result's title.
-fn summary(made: &Made, copied: bool, n: usize, target: u64, shared: bool) -> String {
+fn summary(made: &Made, copied: bool, target: u64, shared: bool, smaller: bool) -> String {
+    let n = made.files.len() + made.failed;
     if !made.files.is_empty() && !copied {
         "Couldn't copy files. Open the output folder.".into()
     } else if made.failed > 0 {
         format!("{} of {n} couldn't fit", made.failed)
     } else if made.not_replaced > 0 {
         format!("{} originals couldn't be replaced", made.not_replaced)
-    } else if made.after == made.before {
-        // Nothing to do is not the same as nothing possible: a smaller limit shrinks them.
-        format!("Already under {} · pick a smaller limit", bytes(target))
+    } else if made.all_untouched() {
+        if smaller {
+            format!("{} · couldn't make them smaller", bytes(made.after))
+        } else {
+            format!("{} · already under {}", bytes(made.after), bytes(target))
+        }
     } else {
         format!(
             "{} → {} · {} under {}",
@@ -274,6 +325,7 @@ fn shrink_all(
                 used = out.output_bytes;
                 made.before += out.original_bytes;
                 made.after += out.output_bytes;
+                made.untouched += usize::from(out.untouched);
                 if prefs.output == "replace" && !out.untouched && out.parts.is_empty() {
                     match output::replace_original(&out.path, path) {
                         Ok(replaced) => out.path = replaced,
@@ -480,7 +532,8 @@ mod tests {
         // Without a shared limit there's nothing to do.
         let made = shrink(dir.path(), &files, limit, None);
         assert_eq!(made.files, files);
-        assert!(summary(&made, true, 4, limit, false).starts_with("Already under"));
+        assert!(made.all_untouched());
+        assert!(summary(&made, true, limit, false, false).contains("already under"));
     }
 
     #[test]

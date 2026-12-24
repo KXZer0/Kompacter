@@ -25,8 +25,8 @@ or Kompacter says plainly why it can't be.** New features wait until then.
 2. **Big photos.** 50 MP photos do fit (6.6 MB → 2 MB, or 60 KB when asked, in about 3 s and
    280 MB of memory), but every photo is first scaled to 4096 px even when the limit leaves
    room. Keep the original size when it fits; mind the memory that takes.
-3. **"Make it smaller anyway".** Files already under the limit are left alone and the way to
-   shrink them is to pick a lower limit. Decide whether that needs a button of its own.
+3. ~~"Make smaller anyway"~~ **Built**: when a file already fits, the main button says Copy,
+   as that's all it does, and "Make smaller anyway" under it aims for half the size.
 4. **Real machines.** [TESTING.md](TESTING.md) on Windows 10, Windows 11, one replacement
    shell, macOS, and Linux on both Wayland and X11. CI builds all of them, but nobody has
    ticked the list.

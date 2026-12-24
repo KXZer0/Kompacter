@@ -35,6 +35,7 @@ use kompacter_core::{
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
+use self::flow::Fit;
 use crate::frontend::{motion, AppWindow, Fx, Prefs, PresetItem, Theme, Tray, View};
 use crate::platform as sys;
 
@@ -1233,15 +1234,23 @@ pub(crate) fn start() -> Result<(), slint::PlatformError> {
         let a = app.clone();
         ui.on_compress(move || {
             if a.batch.borrow().is_empty() {
-                a.compress(None, Mode::Fit, false)
+                a.compress(None, Mode::Fit, Fit::OneFile)
             } else {
-                a.compress_batch()
+                a.compress_batch(false)
+            }
+        });
+        let a = app.clone();
+        ui.on_make_smaller(move || {
+            if a.batch.borrow().is_empty() {
+                a.compress(None, Mode::Fit, Fit::Smaller)
+            } else {
+                a.compress_batch(true)
             }
         });
         let a = app.clone();
         ui.on_split(move || {
             let range = a.last_range.get();
-            a.compress(range, Mode::Fit, true)
+            a.compress(range, Mode::Fit, Fit::Parts)
         });
         let a = app.clone();
         ui.on_cancel(move || a.cancel.store(true, Ordering::Relaxed));
@@ -1806,6 +1815,45 @@ mod tests {
         app.replace_selection(replacements.clone());
         assert_eq!(ui.get_view(), View::Big);
         assert_eq!(*app.batch.borrow(), replacements);
+    }
+
+    #[test]
+    fn files_that_fit_are_copied_or_made_smaller_anyway() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = AppWindow::new().unwrap();
+        let app = App::new(
+            &ui,
+            Default::default(),
+            Settings::default(),
+            false,
+            false,
+            false,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, size: usize| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, vec![0; size]).unwrap();
+            path
+        };
+        let open = |files: &[PathBuf], limit: u64| {
+            app.settings.borrow_mut().preset = "custom".into();
+            app.settings.borrow_mut().custom_bytes = limit;
+            app.replace_selection(files.to_vec());
+            let label = ui.get_compress_label().to_string();
+            (label, ui.get_copy_only(), ui.get_can_shrink())
+        };
+        let photos = [file("a.jpg", 300_000), file("b.jpg", 200_000)];
+        let copy = ("Copy all 2".to_string(), true, true);
+        let compress = |shrink| ("Compress all 2".to_string(), false, shrink);
+        assert_eq!(open(&photos, 1_000_000), copy);
+        // Too big: compressing is what makes it smaller.
+        assert_eq!(open(&photos, 250_000), compress(false));
+        // A video that fits may still be converted.
+        let with_clip = [photos[0].clone(), file("c.mov", 200_000)];
+        assert_eq!(open(&with_clip, 1_000_000), compress(true));
+        // Nothing worth making smaller.
+        let small = [file("d.jpg", 900), file("e.jpg", 900)];
+        assert!(!open(&small, 1_000_000).2);
     }
     // Compiled like the app's own UI (build.rs sets no Slint edition), whose warning
     // about that the macro raises as a deprecation.

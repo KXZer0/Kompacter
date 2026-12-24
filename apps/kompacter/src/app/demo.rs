@@ -51,7 +51,7 @@ pub fn snapshot_and_quit(app: &Rc<App>, out: PathBuf) {
     });
 }
 
-/// Dev builds only: `KOMPACTER_DEMO=big|split|trim|busy|done|toobig|parts|error|settings|drag|discord|welcome(-2|-3|-4|-preference)|news|update|update-screen|update-settings|updating|update-failed`
+/// Dev builds only: `KOMPACTER_DEMO=big|fits|fits-done|split|trim|busy|done|toobig|parts|error|settings|drag|discord|welcome(-2|-3|-4|-preference)|news|update|update-screen|update-settings|updating|update-failed`
 /// shows a screen with sample data, for screenshots. `KOMPACTER_MASCOT=<color id>` shows
 /// it in that mascot color (not saved).
 pub fn show(app: &Rc<App>, which: &str) {
@@ -139,6 +139,29 @@ pub fn show(app: &Rc<App>, which: &str) {
             ui.set_diff_open(true);
             ui.set_compress_label("Compress".into());
             ui.set_view(View::Big);
+        }
+        // A file that already fits: copy it, or make it smaller anyway. And its result.
+        "fits" | "fits-done" => {
+            ui.set_file_name("Lake at sunset.jpg".into());
+            ui.set_file_meta("8160×6120 · 11.0 MB".into());
+            ui.set_file_kind("image".into());
+            ui.set_meter_fill(0.51);
+            ui.set_meter_limit(0.92);
+            ui.set_over_ok(true);
+            ui.set_over_text("Fits".into());
+            ui.set_sum_before("11.0 MB".into());
+            ui.set_sum_after("11.0 MB".into());
+            ui.set_compress_label("Copy".into());
+            ui.set_copy_only(true);
+            ui.set_can_shrink(true);
+            ui.set_can_trim(false);
+            ui.set_done_sub("11.0 MB · already fits".into());
+            ui.set_done_shrink(true);
+            ui.set_view(if which == "fits" {
+                View::Big
+            } else {
+                View::Done
+            });
         }
         "split" => {
             ui.set_split_count(3);

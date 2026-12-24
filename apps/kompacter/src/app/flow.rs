@@ -23,7 +23,27 @@ pub(super) const FINALE: Duration = Duration::from_millis(960);
 /// Without the finale: the press finishes closing.
 pub(super) const CLOSE: Duration = Duration::from_millis(420);
 
+/// Files smaller than this aren't offered to be made smaller still.
+const WORTH_SHRINKING: u64 = 100 * 1024;
+
+/// How a file is brought under the limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    /// As one file, left alone if it already fits.
+    OneFile,
+    /// As parts that each fit.
+    Parts,
+    /// As one file, smaller than it is even if it already fits.
+    Smaller,
+}
+
 impl App {
+    /// Whether to offer "Make smaller" for something of this size that already fits. (Not
+    /// from the paste guard, which is about pasting.)
+    pub(super) fn can_shrink(&self, size: u64) -> bool {
+        size >= WORTH_SHRINKING && self.guard.get().is_none()
+    }
+
     /// Read an incoming file and show its size and compression options.
     pub fn open(self: &Rc<Self>, path: PathBuf) {
         let ui = self.ui();
@@ -85,7 +105,7 @@ impl App {
                         });
                         app.ui().set_file_icon(file_image(icon));
                         if direct {
-                            app.compress(None, Mode::Fit, false);
+                            app.compress(None, Mode::Fit, Fit::OneFile);
                         } else {
                             app.show_big();
                         }
@@ -166,10 +186,13 @@ impl App {
             .into(),
         );
 
-        // The button just says Compress; "Show more" has the before → after details.
+        // The button just says Compress; "Show more" has the before → after details. A file
+        // that fits as it is only gets copied, and says so.
         let plan = c.estimate.video.as_ref();
         let label = if self.guard.get().is_some() {
             "Compress & paste".into()
+        } else if c.estimate.fits_as_is {
+            "Copy".into()
         } else if folder {
             format!("Compress & {}", self.options(target).archive.ext())
         } else {
@@ -190,6 +213,8 @@ impl App {
         let can_trim =
             matches!(c.info.kind, MediaKind::Video | MediaKind::Audio) && c.info.duration > 1.0;
         ui.set_compress_label(label.into());
+        ui.set_copy_only(c.estimate.fits_as_is);
+        ui.set_can_shrink(!over && !too_long && self.can_shrink(size));
         ui.set_can_trim(can_trim);
         ui.set_trim_first(can_trim && too_long);
         let file_volumes = matches!(c.info.kind, MediaKind::Image | MediaKind::Other);
@@ -300,8 +325,8 @@ impl App {
     }
 
     /// Compress the current file. `range` trims it; `mode` is Fit, KeepQuality (a cut
-    /// without re-encoding) or Gif; `split` makes parts that each fit when one can't.
-    pub fn compress(self: &Rc<Self>, range: Option<(f64, f64)>, mode: Mode, split: bool) {
+    /// without re-encoding) or Gif.
+    pub fn compress(self: &Rc<Self>, range: Option<(f64, f64)>, mode: Mode, fit: Fit) {
         if self.started.get().is_some() {
             return;
         }
@@ -310,11 +335,14 @@ impl App {
         let cur = self.current.borrow();
         let Some(c) = cur.as_ref() else { return };
         let path = c.path.clone();
+        let smaller = fit == Fit::Smaller;
         let quick = c.estimate.fits_as_is
+            && !smaller
             && range.is_none()
             && mode != Mode::Gif
             && !(mode == Mode::Fit && c.info.kind == MediaKind::Video);
-        let height = if keep || mode == Mode::Gif {
+        // (The estimate is for the limit, not for making it smaller than that.)
+        let height = if keep || smaller || mode == Mode::Gif {
             None
         } else {
             c.estimate.video.as_ref().map(|v| v.height)
@@ -325,7 +353,8 @@ impl App {
         let target = self.limit_for(&path);
         let mut opts = self.options(target);
         opts.mode = mode;
-        opts.split = split;
+        opts.split = fit == Fit::Parts;
+        opts.smaller = smaller;
         self.last_range.set(range);
         if let Some((a, b)) = range {
             opts.trim = Trim::new(a, b).ok();
@@ -387,7 +416,7 @@ impl App {
                         };
                         slint::Timer::single_shot(delay, move || {
                             if let Some(app) = weak.upgrade() {
-                                app.done(out, copied, height, mode);
+                                app.done(out, copied, height, mode, smaller);
                             }
                         });
                     }
@@ -396,9 +425,11 @@ impl App {
                         if from_trim {
                             app.set_view(View::Trim);
                             app.trim_activate();
-                        } else if app.current.borrow().as_ref().is_some_and(|c| {
-                            !matches!(c.info.kind, MediaKind::Video | MediaKind::Folder)
-                        }) {
+                        } else if !smaller
+                            && app.current.borrow().as_ref().is_some_and(|c| {
+                                !matches!(c.info.kind, MediaKind::Video | MediaKind::Folder)
+                            })
+                        {
                             app.another();
                         } else {
                             app.show_big();
@@ -454,7 +485,14 @@ impl App {
         ETA.with(|e| *e.borrow_mut() = None);
     }
 
-    fn done(self: &Rc<Self>, out: Outcome, copied: bool, height: Option<u32>, mode: Mode) {
+    fn done(
+        self: &Rc<Self>,
+        out: Outcome,
+        copied: bool,
+        height: Option<u32>,
+        mode: Mode,
+        smaller: bool,
+    ) {
         self.started.set(None);
         let ui = self.ui();
         let parts = out.parts.len();
@@ -467,6 +505,9 @@ impl App {
         };
         let can_split = !out.fits && parts == 0;
         ui.set_done_split(can_split);
+        ui.set_done_shrink(
+            out.untouched && out.fits && copied && !smaller && self.can_shrink(out.original_bytes),
+        );
         let ratio = out.original_bytes as f64 / out.output_bytes.max(1) as f64;
         let mut details = vec![bytes(out.output_bytes)];
         if mode == Mode::Gif {
@@ -477,7 +518,12 @@ impl App {
             details.push(format!("{h}p"));
         }
         if out.untouched {
-            details.push("already fit".into());
+            let why = if smaller {
+                "couldn't make it smaller"
+            } else {
+                "already fits"
+            };
+            details.push(why.into());
         } else if ratio >= 1.1 {
             details.push(format!("{ratio:.1}× smaller"));
         }

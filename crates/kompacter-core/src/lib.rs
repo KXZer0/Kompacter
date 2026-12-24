@@ -87,6 +87,10 @@ pub struct Options {
     /// When one file can't fit well: video/audio are cut into playable parts, folders
     /// are packed into separate archives, and other files become numbered volumes.
     pub split: bool,
+    /// Make the file smaller even when it already fits: aim for `SMALLER` of its size,
+    /// still under the limit. It comes back untouched when it can't get there. For whole
+    /// files in `Mode::Fit`; a trim or a split already changes the size.
+    pub smaller: bool,
     pub video_codec: VideoCodec,
     pub audio_format: AudioFormat,
     pub image_format: ImageFormat,
@@ -104,6 +108,7 @@ impl Options {
             speed: Speed::Balanced,
             gpu: true,
             split: false,
+            smaller: false,
             video_codec: VideoCodec::H264,
             audio_format: AudioFormat::Auto,
             image_format: ImageFormat::Auto,
@@ -111,6 +116,10 @@ impl Options {
         }
     }
 }
+
+/// What `Options::smaller` aims for, as parts of the file's size: half, which anyone
+/// notices, or else a fifth off, for documents and archives that are mostly text.
+const SMALLER: [(u64, u64); 2] = [(1, 2), (4, 5)];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Outcome {
@@ -481,6 +490,76 @@ impl Engine {
 
     /// Compress `path` per `opts`. `progress` gets 0..=1; set `cancel` to stop early.
     pub fn compress(
+        &self,
+        path: &Path,
+        opts: &Options,
+        progress: &mut dyn FnMut(f32),
+        cancel: &AtomicBool,
+    ) -> Result<Outcome> {
+        if opts.smaller && opts.mode == Mode::Fit && opts.trim.is_none() && !opts.split {
+            self.make_smaller(path, opts, progress, cancel)
+        } else {
+            self.fit(path, opts, progress, cancel)
+        }
+    }
+
+    /// `Options::smaller`: fit the file under a part of its own size.
+    fn make_smaller(
+        &self,
+        path: &Path,
+        opts: &Options,
+        progress: &mut dyn FnMut(f32),
+        cancel: &AtomicBool,
+    ) -> Result<Outcome> {
+        let info = self.probe(path)?;
+        let limit = opts.target_bytes;
+        // A second try starts over; what it reports doesn't go back.
+        let mut reached = 0.0f32;
+        let mut last_goal = None;
+        for (part, whole) in SMALLER {
+            let goal = (info.size_bytes / whole * part).min(limit);
+            if last_goal.replace(goal) == Some(goal) {
+                continue;
+            }
+            let opts = Options {
+                target_bytes: goal,
+                smaller: false,
+                ..opts.clone()
+            };
+            let mut on_progress = |p: f32| {
+                reached = reached.max(p);
+                progress(reached);
+            };
+            match self.fit(path, &opts, &mut on_progress, cancel) {
+                Ok(out) if out.fits => return Ok(out),
+                // Smaller than it was, but hardly: a document zipped to 97% of its size
+                // is worse to receive than the document.
+                Ok(out) if !out.untouched => {
+                    let _ = std::fs::remove_file(&out.path);
+                }
+                Ok(_) | Err(Error::DoesNotFit { .. } | Error::TooLong { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if info.kind == MediaKind::Folder {
+            // A folder can't be sent as it is: pack it as usual.
+            let opts = Options {
+                smaller: false,
+                ..opts.clone()
+            };
+            return self.fit(path, &opts, progress, cancel);
+        }
+        progress(1.0);
+        Ok(outcome(
+            &info,
+            path.to_path_buf(),
+            info.size_bytes,
+            limit,
+            true,
+        ))
+    }
+
+    fn fit(
         &self,
         path: &Path,
         opts: &Options,

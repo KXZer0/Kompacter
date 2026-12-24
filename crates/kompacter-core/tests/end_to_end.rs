@@ -339,6 +339,63 @@ fn image_audio_and_folder() {
 }
 
 #[test]
+fn a_file_that_fits_can_still_be_made_smaller() {
+    if !have_ffmpeg() {
+        return eprintln!("ffmpeg missing, skipping");
+    }
+    let engine = Engine::default();
+    let dir = tempfile::tempdir().unwrap();
+    let smaller = |input: &Path, limit: u64| {
+        let mut opts = Options::new(limit);
+        assert!(run(&engine, input, &opts).untouched, "{input:?}");
+        opts.smaller = true;
+        opts.out_dir = Some(dir.path().join("out"));
+        run(&engine, input, &opts)
+    };
+
+    let noise = |size: &str, name: &str, extra: &[&str]| {
+        let path = dir.path().join(name);
+        let source = format!("testsrc2=size={size}:rate=24:duration=3,noise=alls=40:allf=t");
+        gen(&[&["-f", "lavfi", "-i", &source], extra].concat(), &path);
+        path
+    };
+    let photo = noise("1600x1200", "photo.jpg", &["-frames:v", "1", "-q:v", "2"]);
+    let clip = noise(
+        "640x360",
+        "clip.mp4",
+        &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18"],
+    );
+    for input in [&photo, &clip] {
+        let out = smaller(input, 500 * MB);
+        assert!(out.fits && !out.untouched, "{out:?}");
+        assert_ne!(&out.path, input);
+        assert!(out.output_bytes <= out.original_bytes / 2, "{out:?}");
+    }
+    // The limit still counts when it's below half.
+    let size = std::fs::metadata(&photo).unwrap().len();
+    let mut opts = Options::new(size / 5);
+    opts.smaller = true;
+    assert!(run(&engine, &photo, &opts).output_bytes <= size / 5);
+
+    // Nothing to gain: the file comes back as it is, and nothing is left behind.
+    let random = dir.path().join("random.bin");
+    let mut x: u64 = 7;
+    let bytes: Vec<u8> = (0..300_000)
+        .map(|_| {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (x >> 56) as u8
+        })
+        .collect();
+    std::fs::write(&random, bytes).unwrap();
+    let out = smaller(&random, 500 * MB);
+    assert!(out.fits && out.untouched, "{out:?}");
+    assert_eq!(out.path, random);
+    assert!(!dir.path().join("out/random.kompacter.zip").exists());
+}
+
+#[test]
 fn long_video_splits_into_parts_that_each_fit() {
     if !have_ffmpeg() {
         return eprintln!("ffmpeg missing, skipping");

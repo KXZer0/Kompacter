@@ -51,8 +51,10 @@ on Windows 10; on Windows 11 a tool such as ExplorerPatcher or a replacement she
 
 ## Opening files
 
-- [ ] Four big photos at once, already under the limit: it says so. Pick a smaller limit in the
-      menu: it now says they're too big, and Compress gets each under it.
+- [ ] Four big photos at once, already under the limit: the button says Copy all 4. **Make
+      smaller anyway** gets each to half its size or less, and the originals stay as they were.
+- [ ] Pick a smaller limit in the menu while they're open: the list changes to match, and
+      Compress gets each under it.
 - [ ] The same with the Email limit: all of them together stay under 25 MB.
 - [ ] Drop a big video on the window: it shows "too big", Compress makes a file that fits,
       and it's on the clipboard (paste it into a chat or a folder).
