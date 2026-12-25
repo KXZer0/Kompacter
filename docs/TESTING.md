@@ -38,8 +38,24 @@ on Windows 10; on Windows 11 a tool such as ExplorerPatcher or a replacement she
 - [ ] Linux (X11): with a panel on each edge, a click on the tray icon opens it in that
       panel's corner on the click's side.
 
+## The panel's edge
+
+- [ ] Explorer: the rounded, slightly see-through card with its own soft shadow, and nothing
+      drawn around it.
+- [ ] A replacement shell (WaC OS, for one): the panel is opaque and any outline or shadow
+      fits it exactly, with no gap and no second one. Windows 11 also rounds the corners.
+- [ ] A border or tiling tool under Explorer: if it still outlines the space around the card,
+      start Kompacter with `KOMPACTER_FRAME=window` and note the tool.
+- [ ] Switch shells while Kompacter runs: the next time the panel opens it has the other look.
+- [ ] A replacement shell's desktop in front: notices for new clips still show.
+
 ## Opening files
 
+- [ ] Four big photos at once, already under the limit: the button says Copy all 4. **Make
+      smaller anyway** gets each to half its size or less, and the originals stay as they were.
+- [ ] Pick a smaller limit in the menu while they're open: the list changes to match, and
+      Compress gets each under it.
+- [ ] The same with the Email limit: all of them together stay under 25 MB.
 - [ ] Drop a big video on the window: it shows "too big", Compress makes a file that fits,
       and it's on the clipboard (paste it into a chat or a folder).
 - [ ] With two monitors at different Windows scaling settings, reopen the flyout on

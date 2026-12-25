@@ -39,7 +39,8 @@
 - `frontend/icons.slint` stores the chat app logos as SVG paths. `AppLogo` in
   `frontend/theme.slint` applies their colours.
 - `src/app/mod.rs` coordinates startup, application state, and event routing.
-  `src/app/flow.rs` handles file ingestion and compression, `src/app/trim.rs` handles the
+  `src/app/flow.rs` handles file ingestion and compression, `src/app/batch.rs` several files
+  at once, `src/app/demo.rs` the dev builds' sample screens, `src/app/trim.rs` handles the
   trimmer and live estimates, and `src/app/quick.rs` and `src/app/watch.rs` handle the quick bar
   and background watches. `src/frontend/motion.rs` owns flyout and stage animation.
 - Compressing: the press closes with the progress (a spring carries it between updates,
@@ -66,7 +67,8 @@
 - What's new: `src/app/news.rs` holds a few lines per version, shown once on the first start
   of a new version (`seen_version` in settings). A version with no entry shows nothing.
 - `src/platform/` provides OS integration. `src/platform/windows/` holds the native Windows
-  shell, window, audio, global shortcut, and paste guard code. Linux has resident
+  shell and audio code, with the panel's window in `flyout.rs` and the global shortcut and
+  paste guard in `input.rs`. Linux has resident
   activation, StatusNotifierItem, desktop file clipboard and file-manager reveal.
   macOS uses AppKit for Finder and Dock activation and the file pasteboard.
 - ffmpeg runs as a hidden child process at below-normal priority, so games stay smooth.
@@ -83,6 +85,39 @@
   build on a virtual display (Xvfb) with real clicks and saves each frame with its alpha;
   `tools/media/compose.py` puts the frames on a made-up desktop with a cursor and writes
   `docs/media/*.gif`.
+
+### The panel's window
+
+Something always draws the panel's corners, outline and shadow. `platform::Frame` says who,
+and it's asked each time the panel opens:
+
+| | `Floating` | `Window` |
+|---|---|---|
+| Who draws the edge | Kompacter: a see-through card and its shadow, on a clear window a little larger than the card | The system or shell; the window is opaque and exactly the panel |
+| Windows | Explorer is the shell | Any other shell, or none |
+| Linux | Wayland, or X11 with a compositor | X11 without one (clear pixels would be black) |
+| macOS | Always | |
+
+Shells, tiling managers and border tools decorate a window by its rectangle and its styles,
+so both are true to what's on screen: no margin for them to trace in `Window`, and on Windows
+the panel is a popup tool window in both (`flyout.rs` keeps it one, as winit sets the styles of
+an application window again whenever it changes a flag). Where nothing draws an edge
+(Windows 10, plain X11), `Fx.outline` gives the panel a hairline.
+
+`KOMPACTER_FRAME=window` or `floating` overrides the choice, in release builds too.
+
+### Several files at once
+
+Each file gets the limit to itself, as upload limits are per file; for a limit on the whole
+message (`Preset::shared`, email) the files divide it, and what a small one leaves goes to the
+rest (`size::Budget`). Results with the same name are numbered, and a file that can't be read
+is counted, not the end of the others.
+
+### Files that already fit
+
+They're copied as they are, and the main button says Copy. "Make smaller anyway"
+(`Options::smaller`) fits a file under half its own size, or four fifths when half isn't
+possible, and never over the limit. If neither works, the file comes back untouched.
 
 ### Keeping it light
 
@@ -105,7 +140,7 @@
 
 | Module | Job |
 |---|---|
-| `size` | Presets (Discord 20/50/500 MB, Slack 1 GB, WhatsApp 2 GB, Telegram 2 GB, Signal 100 MB, email 25 MB), parsing `"20mb"`, display |
+| `size` | Presets (Discord 20/50/500 MB, Slack 1 GB, WhatsApp 16 MB for media and 2 GB for documents, Telegram 2 GB, Signal 100 MB, email 25 MB), parsing `"20mb"`, display |
 | `probe` | ffprobe → `MediaInfo` (kind, duration, streams, alpha). Skips album art. Video: pixel format, HDR (PQ / HLG transfer), rotation, and its own bitrate (the stream's, or the file's minus the audio for MKV/WebM). |
 | `plan` | **Pure math**, no ffmpeg: target bitrate, resolution ladder, quality badge, trim estimates, mono under 64 kbps, audio bitrate next to a copied video. Safe to call on every UI frame. |
 | `ffmpeg` | Spawns ffmpeg with `-progress pipe:1`, turns it into 0..1 progress, supports cancel. |

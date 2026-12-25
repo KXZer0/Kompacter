@@ -6,10 +6,12 @@
 use std::path::{Path, PathBuf};
 
 mod capabilities;
+mod frame;
 // Windows uses all of it; Linux only the corner placements; macOS none (the Dock).
 #[cfg_attr(not(windows), allow(dead_code))]
 mod placement;
 pub use capabilities::{watch_copies_support, CAPABILITIES, TRASH_NAME};
+pub use frame::{frame, Frame};
 pub use placement::TraySpot;
 
 #[cfg(target_os = "linux")]
@@ -440,7 +442,7 @@ pub fn file_args(args: impl Iterator<Item = String>) -> Vec<PathBuf> {
 /// Open a folder in the file manager.
 pub fn open_folder(dir: &Path) {
     #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(dir).spawn();
+    windows::open(dir);
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("/usr/bin/open").arg(dir).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -608,7 +610,9 @@ mod imp {
     pub fn file_icon(_path: &Path) -> Option<(u32, u32, Vec<u8>)> {
         None
     }
-    pub fn style_plain_window(_hwnd: isize) {}
+    pub fn apply_frame(_hwnd: isize, _frame: super::Frame) -> bool {
+        false
+    }
     pub fn animations_enabled() -> bool {
         true
     }

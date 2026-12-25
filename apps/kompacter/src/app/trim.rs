@@ -19,6 +19,7 @@ use slint::{
 use crate::frontend::{DetailRow, View};
 use crate::platform as sys;
 
+use super::flow::Fit;
 use super::format::{bytes, clock_ms, parse_time, rate};
 use super::trim_cache::FrameCache;
 use super::{run, with_app, App, APP};
@@ -917,7 +918,7 @@ impl App {
         let range = (ui.get_trim_a() as f64, ui.get_trim_b() as f64);
         if ui.get_trim_mode() == 2 {
             if ui.get_trim_ok() {
-                self.compress(Some(range), Mode::Gif, false);
+                self.compress(Some(range), Mode::Gif, Fit::OneFile);
             }
             return;
         }
@@ -929,7 +930,7 @@ impl App {
             return;
         }
         let mode = if keep { Mode::KeepQuality } else { Mode::Fit };
-        self.compress(Some(range), mode, false);
+        self.compress(Some(range), mode, Fit::OneFile);
     }
 }
 

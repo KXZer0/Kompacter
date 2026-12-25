@@ -21,6 +21,37 @@ pub struct Preset {
     /// A lower limit for videos, pictures and audio, where the app sends them inline
     /// (WhatsApp). `None`: same as `bytes`.
     pub media_bytes: Option<u64>,
+    /// The limit is for everything sent together (an email with all its attachments), not
+    /// for each file. Several files then divide it between them (see [`Budget`]).
+    pub shared: bool,
+}
+
+/// Divides one limit between several files. Give out the shares smallest file first: what
+/// a file doesn't use goes to the bigger ones after it, which need it most.
+#[derive(Debug, Clone)]
+pub struct Budget {
+    left: u64,
+    files: u64,
+}
+
+impl Budget {
+    pub fn new(total: u64, files: usize) -> Self {
+        Budget {
+            left: total,
+            files: files as u64,
+        }
+    }
+
+    /// The most the next file may take.
+    pub fn share(&self) -> u64 {
+        self.left / self.files.max(1)
+    }
+
+    /// The next file took `bytes` (0 when it was left out).
+    pub fn take(&mut self, bytes: u64) {
+        self.left = self.left.saturating_sub(bytes);
+        self.files = self.files.saturating_sub(1);
+    }
 }
 
 impl Preset {
@@ -53,50 +84,59 @@ pub const PRESETS: &[Preset] = &[
         label: "Discord (free)",
         bytes: 20 * MB,
         media_bytes: None,
+        shared: false,
     },
     Preset {
         id: "discord-nitro-basic",
         label: "Discord Nitro Basic",
         bytes: 50 * MB,
         media_bytes: None,
+        shared: false,
     },
     Preset {
         id: "discord-nitro",
         label: "Discord Nitro",
         bytes: 500 * MB,
         media_bytes: None,
+        shared: false,
     },
     // Slack: 1 GB per file. WhatsApp: 2 GB as a document, 16 MB as a video, picture or audio. Telegram: 2 GB without
-    // Premium. Signal: 100 MB per attachment. Email: 25 MB (Gmail and most providers).
+    // Premium. Signal: 100 MB per attachment. Email: 25 MB (Gmail and most providers),
+    // for all attachments of a message together.
     Preset {
         id: "slack",
         label: "Slack",
         bytes: GB,
         media_bytes: None,
+        shared: false,
     },
     Preset {
         id: "whatsapp",
         label: "WhatsApp",
         bytes: 2 * GB,
         media_bytes: Some(16 * MB),
+        shared: false,
     },
     Preset {
         id: "telegram",
         label: "Telegram",
         bytes: 2 * GB,
         media_bytes: None,
+        shared: false,
     },
     Preset {
         id: "signal",
         label: "Signal",
         bytes: 100 * MB,
         media_bytes: None,
+        shared: false,
     },
     Preset {
         id: "email",
         label: "Email attachment",
         bytes: 25 * MB,
         media_bytes: None,
+        shared: true,
     },
 ];
 
@@ -175,5 +215,21 @@ mod tests {
     fn human_readable() {
         assert_eq!(human(48 * MB + MB / 5), "48.2 MB");
         assert_eq!(human(512), "512 B");
+    }
+
+    #[test]
+    fn a_budget_passes_on_what_a_file_leaves() {
+        let mut budget = Budget::new(100, 4);
+        assert_eq!(budget.share(), 25);
+        budget.take(10);
+        assert_eq!(budget.share(), 30);
+        budget.take(0);
+        assert_eq!(budget.share(), 45);
+        budget.take(45);
+        budget.take(200);
+        assert_eq!(budget.share(), 0);
+        // Only email counts a message's files together.
+        let shared: Vec<_> = PRESETS.iter().filter(|p| p.shared).map(|p| p.id).collect();
+        assert_eq!(shared, ["email"]);
     }
 }

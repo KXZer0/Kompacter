@@ -9,6 +9,8 @@ import { Icons } from "icons.slint";
 export global Fx {
     in-out property <bool> rich: true;
     in-out property <bool> glass;
+    /// The window is exactly the panel and nothing draws an edge around it: a hairline does.
+    in-out property <bool> outline;
 }
 
 export global Theme {
