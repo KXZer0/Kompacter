@@ -16,6 +16,8 @@
 **v1 ships when this is true: put in anything, pick a limit, and what comes out is under it,
 or Kompacter says plainly why it can't be.** New features wait until then.
 
+What is left, where to start and how to tell it's finished: [V1-HANDOFF.md](V1-HANDOFF.md).
+
 ### Before v1
 
 1. **Prove the promise for every kind of file.** One table of real files (video, audio,

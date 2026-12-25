@@ -299,7 +299,7 @@ fn frames_duration(ctx: &Ctx, info: &MediaInfo) -> Option<f64> {
         return Some(summed);
     }
     let fps = info.video.as_ref()?.fps;
-    (fps > 0.0 && !frames.is_empty()).then(|| frames.len() as f64 / fps)
+    (fps > 0.0 && !frames.is_empty()).then_some(frames.len() as f64 / fps)
 }
 
 /// Width and height once turned upright. ffprobe already applies the display matrix
