@@ -16,7 +16,7 @@ use slint::ComponentHandle;
 use crate::app::{format, App};
 use crate::platform as sys;
 
-use super::{AppWindow, View};
+use super::{AppWindow, Fx, View};
 
 const FLYOUT_HEIGHT: f32 = 624.0;
 
@@ -231,13 +231,13 @@ impl App {
     pub fn sync_window_height(&self) {
         let ui = self.ui();
         let want = view_height(&ui);
-        if self.glass && cfg!(windows) {
+        if self.glass.get() && cfg!(windows) {
             // Resizing the HWND after the card shrinks briefly presents its old
             // surface at the new position. Keep the native surface stationary,
             // and exclude the transparent space above the card from input.
             if ui.get_win_h() != FLYOUT_HEIGHT {
                 ui.set_win_h(FLYOUT_HEIGHT);
-                place(&ui, &self.motion, self.glass, true);
+                place(&ui, &self.motion, self.glass.get(), true);
             }
             if want >= self.motion.input_height.get()
                 || ui.get_card_settled()
@@ -251,7 +251,7 @@ impl App {
         if want != have && (want > have || ui.get_card_settled() || !ui.window().is_visible()) {
             ui.set_win_h(want);
             if ui.window().is_visible() {
-                place(&ui, &self.motion, self.glass, true);
+                place(&ui, &self.motion, self.glass.get(), true);
             }
         }
     }
@@ -289,8 +289,8 @@ impl App {
                 .get()
                 .is_some_and(|anchor| anchor.scale == scale_factor);
             if at_anchor_scale && ui.window().is_visible() {
-                place(&ui, &app.motion, app.glass, true);
-                if app.glass {
+                place(&ui, &app.motion, app.glass.get(), true);
+                if app.glass.get() {
                     app.set_flyout_input_height(view_height(&ui));
                 }
             }
@@ -305,6 +305,11 @@ impl App {
                 View::Idle
             }
         });
+        // The limit or the formats may have changed: show the files against them.
+        if back == View::Big && !self.batch.borrow().is_empty() {
+            self.show_batch();
+            return;
+        }
         if back == View::Big {
             let refreshed = {
                 let mut current = self.current.borrow_mut();
@@ -353,27 +358,32 @@ impl App {
             self.motion.anchor.set(sys::anchor());
             self.keep_tray_spot();
         }
+        if was_hidden {
+            self.settle_frame();
+        }
         self.sync_window_height();
 
-        let animate = sys::animations_enabled();
-        if !self.glass && !animate {
-            self.motion.reveal.set(1.0);
-        }
-        if !self.glass {
-            if let Some(h) = hwnd(&ui) {
-                sys::style_plain_window(h);
+        // Only Windows slides a plain window in; elsewhere it opens in place.
+        let slides = cfg!(windows) && sys::animations_enabled();
+        if !self.glass.get() {
+            if !slides {
+                self.motion.reveal.set(1.0);
             }
             #[cfg(target_os = "macos")]
             style_mac_panel(&ui);
         }
-        place(&ui, &self.motion, self.glass, was_hidden);
-        if self.glass && cfg!(windows) {
+        place(&ui, &self.motion, self.glass.get(), was_hidden);
+        if self.glass.get() && cfg!(windows) {
             self.set_flyout_input_height(view_height(&ui));
         }
         let _ = ui.show();
+        if was_hidden {
+            // The native window may have been made only now.
+            self.apply_frame();
+        }
         self.trim_activate();
-        place(&ui, &self.motion, self.glass, was_hidden);
-        if self.glass && cfg!(windows) {
+        place(&ui, &self.motion, self.glass.get(), was_hidden);
+        if self.glass.get() && cfg!(windows) {
             self.set_flyout_input_height(view_height(&ui));
         }
         if focus {
@@ -392,7 +402,7 @@ impl App {
             self.away();
         }
 
-        if self.glass {
+        if self.glass.get() {
             if self.rich {
                 // Draw the folded card before opening it, unless a close intervened.
                 let weak = Rc::downgrade(self);
@@ -408,13 +418,35 @@ impl App {
             }
         } else {
             ui.set_opened(true);
-            if let Some(h) = hwnd(&ui) {
-                sys::style_plain_window(h);
-            }
-            if animate && cfg!(windows) {
+            if slides {
                 self.slide(true, generation);
             }
         }
+    }
+
+    /// Before the panel opens: who draws its edge now (see `sys::Frame`).
+    fn settle_frame(&self) {
+        let floating = self.can_float && sys::frame() == sys::Frame::Floating;
+        self.glass.set(floating);
+        self.ui().global::<Fx>().set_glass(floating);
+        self.apply_frame();
+    }
+
+    /// Make the native window match, if there is one yet.
+    fn apply_frame(&self) {
+        let ui = self.ui();
+        let floating = self.glass.get();
+        let edged = hwnd(&ui).is_some_and(|h| {
+            let frame = if floating {
+                sys::Frame::Floating
+            } else {
+                sys::Frame::Window
+            };
+            sys::apply_frame(h, frame)
+        });
+        // macOS gives the plain panel its corners and shadow (see `style_mac_panel`).
+        let outline = !floating && !edged && !cfg!(target_os = "macos");
+        ui.global::<Fx>().set_outline(outline);
     }
 
     /// Called for every native window event. A window made again after a hide gets what
@@ -435,7 +467,7 @@ impl App {
                 use slint::winit_030::winit::platform::macos::WindowExtMacOS;
                 _w.set_window_level(slint::winit_030::winit::window::WindowLevel::AlwaysOnTop);
                 // Set when the backend was chosen (see `app::select_backend`).
-                if self.glass {
+                if self.glass.get() {
                     _w.set_has_shadow(false);
                 }
             }
@@ -445,7 +477,7 @@ impl App {
         }
         self.motion.remade.set(false);
         #[cfg(target_os = "macos")]
-        if !self.glass {
+        if !self.glass.get() {
             style_mac_panel(&ui);
         }
         if self.motion.remade_focus.take() && ui.window().is_visible() {
@@ -563,7 +595,7 @@ impl App {
         let generation = self.motion.generation.get() + 1;
         self.motion.generation.set(generation);
         ui.set_opened(false);
-        if self.glass && self.rich {
+        if self.glass.get() && self.rich {
             // Start evaluating the transition now. An unfocused flyout has no
             // ambient ticker, so keep its exit frames scheduled until the
             // animation actually reaches zero instead of hiding on a deadline.
@@ -595,7 +627,7 @@ impl App {
                     }
                 },
             );
-        } else if !self.glass && sys::animations_enabled() && hwnd(&ui).is_some() {
+        } else if !self.glass.get() && sys::animations_enabled() && hwnd(&ui).is_some() {
             self.slide(false, generation);
         } else {
             self.finish_close();
@@ -708,7 +740,7 @@ impl App {
                 let view = ui.get_view();
                 let scale = ui.window().scale_factor();
                 let pos = ui.window().position();
-                let inset = if self.glass { 12.0 } else { 0.0 };
+                let inset = if self.glass.get() { 12.0 } else { 0.0 };
                 let stage_h = if matches!(view, View::Idle | View::Done) {
                     312.0
                 } else {

@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 use kompacter_core::{CompressionPreference, Mode};
 use slint::{Timer, TimerMode};
 
+use super::flow::Fit;
 use super::App;
 use crate::frontend::View;
 
@@ -255,11 +256,11 @@ fn tick(app: &Rc<App>, test: &Rc<RefCell<Test>>) {
                 let batch = !app.batch.borrow().is_empty();
                 drop(t);
                 if batch {
-                    app.compress_batch();
+                    app.compress_batch(false);
                 } else if gif {
-                    app.compress(None, Mode::Gif, false);
+                    app.compress(None, Mode::Gif, Fit::OneFile);
                 } else {
-                    app.compress(None, Mode::Fit, false);
+                    app.compress(None, Mode::Fit, Fit::OneFile);
                 }
             }
             View::Busy => next(&mut t, Step::WaitDone),

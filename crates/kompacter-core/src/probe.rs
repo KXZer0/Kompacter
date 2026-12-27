@@ -115,7 +115,8 @@ pub fn probe(ff: &Ffmpeg, path: &Path) -> Result<MediaInfo> {
     }
 }
 
-fn video_extension(path: &Path) -> bool {
+/// Named like a video (the file isn't opened).
+pub fn video_extension(path: &Path) -> bool {
     const EXTENSIONS: &[&str] = &[
         "mp4", "m4v", "webm", "mkv", "mov", "avi", "mpeg", "mpg", "wmv", "flv", "mts", "m2ts",
     ];

@@ -195,6 +195,10 @@ export component AppWindow inherits Window {
     in property <string> over-text;
     in property <bool> over-ok;
     in property <string> compress-label: "Compress";
+    /// It already fits: the main button only copies it.
+    in property <bool> copy-only;
+    /// It already fits, but can be made smaller anyway.
+    in property <bool> can-shrink;
     in property <string> foot-text;
     in property <bool> can-trim;
     in property <bool> trim-first;
@@ -210,6 +214,8 @@ export component AppWindow inherits Window {
     in property <bool> split-file;
     /// The result was still too big, and splitting can help.
     in property <bool> done-split;
+    /// The result is the file as it was, and it can be made smaller.
+    in property <bool> done-shrink;
 
     // Trimmer.
     in property <float> trim-dur: 1;
@@ -287,6 +293,7 @@ export component AppWindow inherits Window {
     callback paste();
     callback compress();
     callback split();
+    callback make-smaller();
     callback cancel();
     callback remove-file();
     callback show-in-folder();
@@ -341,7 +348,7 @@ export component AppWindow inherits Window {
     forward-focus: keys;
 
     property <Mood> mood: dragging ? Mood.hungry
-        : view == View.big || view == View.error ? Mood.worried
+        : view == View.error || (view == View.big && !over-ok) ? Mood.worried
         : view == View.busy || view == View.reading ? Mood.busy
         : view == View.done ? (done-ok ? Mood.happy : Mood.worried)
         : Mood.idle;
@@ -459,7 +466,7 @@ export component AppWindow inherits Window {
         transform-scale-x: 0.94 + 0.06 * self.reveal;
         border-radius: Fx.glass ? 22px : 0;
         background: Fx.glass ? Theme.card : Theme.bg;
-        border-width: root.dragging && !root.stage-lg && !root.stage-md ? 2px : Fx.glass ? 1px : 0;
+        border-width: root.dragging && !root.stage-lg && !root.stage-md ? 2px : Fx.glass || Fx.outline ? 1px : 0;
         border-color: root.dragging && !root.stage-lg && !root.stage-md ? Theme.accent : Theme.hair;
     }
     Rectangle {
@@ -1496,7 +1503,7 @@ export component AppWindow inherits Window {
                     }
                     Btn {
                         text: root.compress-label;
-                        icon: Icons.squeeze;
+                        icon: root.copy-only ? Icons.clip : Icons.squeeze;
                         primary: !root.trim-first;
                         large: true;
                         horizontal-stretch: 1.4;
@@ -1515,6 +1522,17 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
                         tip: "Make numbered volumes, each under " + root.target-text;
                         clicked => { root.split(); }
+                    }
+                }
+                if root.can-shrink && root.split-count <= 1: HorizontalLayout {
+                    y: 206px + 156px * root.details-reveal;
+                    height: 36px;
+                    alignment: center;
+                    Btn {
+                        text: "Make smaller anyway";
+                        plain: true;
+                        tip: "Aims for half the size or less";
+                        clicked => { root.make-smaller(); }
                     }
                 }
                 if root.foot-text != "" && root.split-count <= 1: Text {
@@ -1651,7 +1669,7 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     Btn {
                         text: root.guard ? "Compress & paste" : root.compress-label;
-                        icon: Icons.squeeze;
+                        icon: root.copy-only && !root.guard ? Icons.clip : Icons.squeeze;
                         primary: true;
                         large: true;
                         horizontal-stretch: 1;
@@ -1728,7 +1746,14 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
                         clicked => { root.split(); }
                     }
-                    if !root.done-split: Btn {
+                    if root.done-shrink: Btn {
+                        text: "Make smaller";
+                        icon: Icons.squeeze;
+                        large: true;
+                        horizontal-stretch: 1;
+                        clicked => { root.make-smaller(); }
+                    }
+                    if !root.done-split && !root.done-shrink: Btn {
                         text: "Show in folder";
                         icon: Icons.open;
                         large: true;
@@ -2277,7 +2302,12 @@ export component AppWindow inherits Window {
                         primary: true;
                         clicked => { root.split(); }
                     }
-                    if !root.done-split: Btn {
+                    if root.done-shrink: Btn {
+                        text: "Make smaller";
+                        icon: Icons.squeeze;
+                        clicked => { root.make-smaller(); }
+                    }
+                    if !root.done-split && !root.done-shrink: Btn {
                         text: "Show in Folder";
                         icon: Icons.open;
                         clicked => { root.show-in-folder(); }

@@ -78,12 +78,19 @@ pub struct Options {
     pub trim: Option<Trim>,
     /// Where results go. Defaults to the input's folder.
     pub out_dir: Option<PathBuf>,
+    /// The result's name, without `.kompacter` and the extension. Defaults to the input's.
+    /// Files with the same name going to one folder need different ones.
+    pub out_name: Option<String>,
     pub speed: Speed,
     /// Use a hardware encoder when one works (falls back to CPU on any failure).
     pub gpu: bool,
     /// When one file can't fit well: video/audio are cut into playable parts, folders
     /// are packed into separate archives, and other files become numbered volumes.
     pub split: bool,
+    /// Make the file smaller even when it already fits: aim for `SMALLER` of its size,
+    /// still under the limit. It comes back untouched when it can't get there. For whole
+    /// files in `Mode::Fit`; a trim or a split already changes the size.
+    pub smaller: bool,
     pub video_codec: VideoCodec,
     pub audio_format: AudioFormat,
     pub image_format: ImageFormat,
@@ -97,9 +104,11 @@ impl Options {
             mode: Mode::Fit,
             trim: None,
             out_dir: None,
+            out_name: None,
             speed: Speed::Balanced,
             gpu: true,
             split: false,
+            smaller: false,
             video_codec: VideoCodec::H264,
             audio_format: AudioFormat::Auto,
             image_format: ImageFormat::Auto,
@@ -107,6 +116,10 @@ impl Options {
         }
     }
 }
+
+/// What `Options::smaller` aims for, as parts of the file's size: half, which anyone
+/// notices, or else a fifth off, for documents and archives that are mostly text.
+const SMALLER: [(u64, u64); 2] = [(1, 2), (4, 5)];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Outcome {
@@ -483,6 +496,76 @@ impl Engine {
         progress: &mut dyn FnMut(f32),
         cancel: &AtomicBool,
     ) -> Result<Outcome> {
+        if opts.smaller && opts.mode == Mode::Fit && opts.trim.is_none() && !opts.split {
+            self.make_smaller(path, opts, progress, cancel)
+        } else {
+            self.fit(path, opts, progress, cancel)
+        }
+    }
+
+    /// `Options::smaller`: fit the file under a part of its own size.
+    fn make_smaller(
+        &self,
+        path: &Path,
+        opts: &Options,
+        progress: &mut dyn FnMut(f32),
+        cancel: &AtomicBool,
+    ) -> Result<Outcome> {
+        let info = self.probe(path)?;
+        let limit = opts.target_bytes;
+        // A second try starts over; what it reports doesn't go back.
+        let mut reached = 0.0f32;
+        let mut last_goal = None;
+        for (part, whole) in SMALLER {
+            let goal = (info.size_bytes / whole * part).min(limit);
+            if last_goal.replace(goal) == Some(goal) {
+                continue;
+            }
+            let opts = Options {
+                target_bytes: goal,
+                smaller: false,
+                ..opts.clone()
+            };
+            let mut on_progress = |p: f32| {
+                reached = reached.max(p);
+                progress(reached);
+            };
+            match self.fit(path, &opts, &mut on_progress, cancel) {
+                Ok(out) if out.fits => return Ok(out),
+                // Smaller than it was, but hardly: a document zipped to 97% of its size
+                // is worse to receive than the document.
+                Ok(out) if !out.untouched => {
+                    let _ = std::fs::remove_file(&out.path);
+                }
+                Ok(_) | Err(Error::DoesNotFit { .. } | Error::TooLong { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if info.kind == MediaKind::Folder {
+            // A folder can't be sent as it is: pack it as usual.
+            let opts = Options {
+                smaller: false,
+                ..opts.clone()
+            };
+            return self.fit(path, &opts, progress, cancel);
+        }
+        progress(1.0);
+        Ok(outcome(
+            &info,
+            path.to_path_buf(),
+            info.size_bytes,
+            limit,
+            true,
+        ))
+    }
+
+    fn fit(
+        &self,
+        path: &Path,
+        opts: &Options,
+        progress: &mut dyn FnMut(f32),
+        cancel: &AtomicBool,
+    ) -> Result<Outcome> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
@@ -521,7 +604,7 @@ impl Engine {
             }
         }
 
-        let out_base = out_base(path, opts.out_dir.as_deref())?;
+        let out_base = out_base(path, opts.out_dir.as_deref(), opts.out_name.as_deref())?;
         let encoders = || {
             if opts.gpu {
                 self.hw_encoders_for_job(opts.video_codec, cancel)
@@ -682,8 +765,20 @@ fn resolve_trim(info: &MediaInfo, trim: Option<Trim>) -> Result<Option<Trim>> {
     }
 }
 
+/// The name a result gets from its input: without the extension, or a folder's full name.
+pub fn result_name(input: &Path) -> String {
+    if input.is_dir() {
+        jobs::name_of(input)
+    } else {
+        input
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+}
+
 /// `<out_dir or input folder>/<name>.kompacter` (each job adds its own extension).
-fn out_base(input: &Path, out_dir: Option<&Path>) -> Result<PathBuf> {
+fn out_base(input: &Path, out_dir: Option<&Path>, name: Option<&str>) -> Result<PathBuf> {
     let dir = match out_dir {
         Some(d) => d.to_path_buf(),
         None => input
@@ -693,13 +788,6 @@ fn out_base(input: &Path, out_dir: Option<&Path>) -> Result<PathBuf> {
             .unwrap_or_else(|| PathBuf::from(".")),
     };
     std::fs::create_dir_all(&dir)?;
-    let stem = if input.is_dir() {
-        jobs::name_of(input)
-    } else {
-        input
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    };
-    Ok(dir.join(format!("{stem}.kompacter")))
+    let name = name.map_or_else(|| result_name(input), str::to_owned);
+    Ok(dir.join(format!("{name}.kompacter")))
 }

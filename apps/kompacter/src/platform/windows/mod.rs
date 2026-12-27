@@ -1,9 +1,16 @@
 //! Native Windows shell, input, and window integration.
 
 pub mod clipboard_watch;
+mod flyout;
+mod input;
 pub(super) mod preview_audio;
 mod tray;
 
+pub(super) use flyout::frame;
+pub use flyout::{apply_frame, clip_flyout_input, flyout_owner, resize_flyout};
+pub use input::{
+    focus_window, foreground_window, send_paste, set_guard, set_shortcut, start_input,
+};
 pub use tray::{note_tray_click, remember_tray, tray_anchor, tray_spot};
 
 use std::ffi::OsStr;
@@ -130,66 +137,10 @@ pub fn copy_files(paths: &[PathBuf]) -> Result<(), String> {
     }
 }
 
-/// A hidden window of Kompacter's own that owns the flyout (made once, never shown).
-/// Windows that have an owner aren't app windows, so taskbars, docks and Alt+Tab leave
-/// the flyout out under Explorer and replacement shells alike. It's in the same
-/// process and thread as the flyout, so nothing is tied to another program.
-pub fn flyout_owner() -> Option<isize> {
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
-    static OWNER: OnceLock<isize> = OnceLock::new();
-    let owner = *OWNER.get_or_init(|| {
-        let class = wide("STATIC");
-        let title = wide("Kompacter");
-        unsafe {
-            CreateWindowExW(
-                0,
-                class.as_ptr(),
-                title.as_ptr(),
-                WS_POPUP,
-                0,
-                0,
-                0,
-                0,
-                null_mut(),
-                null_mut(),
-                GetModuleHandleW(null()),
-                null(),
-            ) as isize
-        }
-    });
-    (owner != 0).then_some(owner)
-}
-
 /// Mouse position on screen, in physical pixels.
 pub fn cursor() -> Option<(i32, i32)> {
     let mut pt = POINT { x: 0, y: 0 };
     (unsafe { GetCursorPos(&mut pt) } != 0).then_some((pt.x, pt.y))
-}
-
-/// Windows 11 rounded corners for the plain (not floating) window, and no extra
-/// Windows show/hide animation on top of ours.
-pub fn style_plain_window(hwnd: isize) {
-    use windows_sys::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_ROUND,
-    };
-    unsafe {
-        let round = DWMWCP_ROUND;
-        DwmSetWindowAttribute(
-            hwnd as _,
-            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            &round as *const _ as *const _,
-            4,
-        );
-        let off: i32 = 1;
-        DwmSetWindowAttribute(
-            hwnd as _,
-            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
-            &off as *const _ as *const _,
-            4,
-        );
-    }
 }
 
 /// The notification area's icon size in pixels for the primary screen's current scale
@@ -341,90 +292,30 @@ fn shell_icon(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
-/// Resize and re-anchor the flyout in one Windows operation.
-pub fn resize_flyout(hwnd: isize, x: i32, y: i32, width: i32, height: i32) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+/// The file name of the program that owns window `h` ("Discord.exe").
+fn window_executable(h: windows_sys::Win32::Foundation::HWND) -> Option<String> {
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
     unsafe {
-        let hwnd = hwnd as _;
-        let mut outer: RECT = std::mem::zeroed();
-        let mut client: RECT = std::mem::zeroed();
-        if GetWindowRect(hwnd, &mut outer) == 0 || GetClientRect(hwnd, &mut client) == 0 {
-            return false;
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, &mut pid);
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if p.is_null() {
+            return None;
         }
-        if outer.left == x && outer.top == y && client.right == width && client.bottom == height {
-            return true;
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+        CloseHandle(p);
+        if ok == 0 {
+            return None;
         }
-        SetWindowPos(
-            hwnd,
-            null_mut(),
-            x,
-            y,
-            width + (outer.right - outer.left) - (client.right - client.left),
-            height + (outer.bottom - outer.top) - (client.bottom - client.top),
-            SWP_NOACTIVATE | SWP_NOZORDER,
-        ) != 0
-    }
-}
-
-/// Keep the transparent area beyond the visible card out of hit testing: above it, or
-/// below it when the card hangs from a bar at the top.
-pub fn clip_flyout_input(hwnd: isize, height: f32, scale: f32, from_top: bool) -> bool {
-    use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
-    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
-    unsafe {
-        // Winit retains native frame styles for window management. With a
-        // window region, DefWindowProc paints a classic frame on focus loss.
-        if SetWindowSubclass(hwnd as _, Some(flyout_frame_proc), 0x4b4f4d50, 0) == 0 {
-            return false;
-        }
-        let mut rect: RECT = std::mem::zeroed();
-        if GetWindowRect(hwnd as _, &mut rect) == 0 {
-            return false;
-        }
-        let width = rect.right - rect.left;
-        let full = rect.bottom - rect.top;
-        let card = ((height * scale).ceil() as i32).min(full);
-        let (top, bottom) = if from_top {
-            (0, card)
-        } else {
-            (full - card, full)
-        };
-        let region = CreateRectRgn(0, top, width, bottom);
-        if region.is_null() {
-            return false;
-        }
-        if SetWindowRgn(hwnd as _, region, 1) == 0 {
-            DeleteObject(region);
-            return false;
-        }
-        // Windows owns the region after a successful SetWindowRgn.
-        true
-    }
-}
-
-unsafe extern "system" fn flyout_frame_proc(
-    hwnd: windows_sys::Win32::Foundation::HWND,
-    message: u32,
-    wparam: usize,
-    lparam: isize,
-    id: usize,
-    _data: usize,
-) -> isize {
-    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT};
-    match message {
-        // Forward activation to Winit, but tell DefWindowProc to skip the
-        // native frame repaint. Slint paints the flyout's border itself.
-        WM_NCACTIVATE => unsafe { DefSubclassProc(hwnd, message, wparam, -1) },
-        WM_NCPAINT => 0,
-        WM_NCDESTROY => unsafe {
-            RemoveWindowSubclass(hwnd, Some(flyout_frame_proc), id);
-            DefSubclassProc(hwnd, message, wparam, lparam)
-        },
-        _ => unsafe { DefSubclassProc(hwnd, message, wparam, lparam) },
+        Path::new(&String::from_utf16_lossy(&buf[..len as usize]))
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
     }
 }
 
@@ -453,6 +344,47 @@ pub fn browsing_files() -> bool {
                     | "Shell_SecondaryTrayWnd"
             )
         }) || window_executable(h).is_some_and(|name| name.eq_ignore_ascii_case("explorer.exe"))
+            || shell_window(h)
+    }
+}
+
+/// `h` belongs to the program that is the shell, whichever that is: the one that registered
+/// the shell window, or that has the taskbar other programs send their tray icons to. A
+/// replacement shell's desktop covers the screen without being a full-screen app.
+fn shell_window(h: windows_sys::Win32::Foundation::HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetShellWindow, GetWindowThreadProcessId,
+    };
+    let process = |w: windows_sys::Win32::Foundation::HWND| {
+        let mut pid = 0;
+        if !w.is_null() {
+            unsafe { GetWindowThreadProcessId(w, &mut pid) };
+        }
+        (pid != 0).then_some(pid)
+    };
+    let shells = unsafe {
+        [
+            GetShellWindow(),
+            FindWindowW(wide("Shell_TrayWnd").as_ptr(), null()),
+        ]
+    };
+    process(h).is_some_and(|pid| shells.into_iter().any(|shell| process(shell) == Some(pid)))
+}
+
+/// Open a folder in whatever this user's file manager is.
+pub fn open(path: &Path) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let path = wide(path);
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            null(),
+            path.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 
@@ -807,271 +739,6 @@ pub fn listen_for_show(on_show: impl Fn() + Send + 'static) {
         }
         on_show();
     });
-}
-
-// ── The global shortcut and the paste guard ──
-//
-// One background thread owns both: the shortcut is a registered hotkey and the guard
-// a low-level keyboard hook (installed only while the guard is on). Both need a
-// message loop, which that thread runs. The UI thread talks to it with thread messages.
-
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
-
-use super::InputEvent;
-
-static ON_INPUT: OnceLock<Box<dyn Fn(InputEvent) + Send + Sync>> = OnceLock::new();
-static INPUT_THREAD: AtomicU32 = AtomicU32::new(0);
-static GUARD_LIMIT: AtomicU64 = AtomicU64::new(u64::MAX);
-/// Clipboard sequence number and limit → the too-big files on it (empty: none), so
-/// repeated Ctrl+V doesn't read the clipboard each time.
-/// Clipboard change count, the limits it was checked against, and the too-big files.
-type Seen = (u32, (u64, Option<u64>), Vec<PathBuf>);
-static GUARD_SEEN: Mutex<Option<Seen>> = Mutex::new(None);
-
-const WM_APP: u32 = 0x8000;
-const MSG_SHORTCUT: u32 = WM_APP + 1;
-const MSG_GUARD: u32 = WM_APP + 2;
-
-fn emit(e: InputEvent) {
-    if let Some(f) = ON_INPUT.get() {
-        f(e);
-    }
-}
-
-/// Start the input thread. `on_event` runs on that thread; keep it quick.
-pub fn start_input(on_event: impl Fn(InputEvent) + Send + Sync + 'static) {
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetMessageW, PeekMessageW, SetWindowsHookExW, UnhookWindowsHookEx, MSG, PM_NOREMOVE,
-        WH_KEYBOARD_LL, WM_HOTKEY, WM_USER,
-    };
-    if ON_INPUT.set(Box::new(on_event)).is_err() {
-        return;
-    }
-    let (ready, wait) = std::sync::mpsc::channel();
-    std::thread::spawn(move || unsafe {
-        let mut msg: MSG = std::mem::zeroed();
-        // Makes this thread's message queue, so posts to it work from now on.
-        PeekMessageW(&mut msg, null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
-        INPUT_THREAD.store(GetCurrentThreadId(), Ordering::SeqCst);
-        let _ = ready.send(());
-        let mut hook: windows_sys::Win32::UI::WindowsAndMessaging::HHOOK = null_mut();
-        let mut have_key = false;
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            match msg.message {
-                WM_HOTKEY => emit(InputEvent::Shortcut),
-                MSG_SHORTCUT => {
-                    if have_key {
-                        UnregisterHotKey(null_mut(), 1);
-                        have_key = false;
-                    }
-                    if msg.lParam != 0 {
-                        have_key = RegisterHotKey(
-                            null_mut(),
-                            1,
-                            msg.wParam as u32 | MOD_NOREPEAT,
-                            msg.lParam as u32,
-                        ) != 0;
-                        emit(InputEvent::ShortcutTaken(!have_key));
-                    } else {
-                        emit(InputEvent::ShortcutTaken(false));
-                    }
-                }
-                MSG_GUARD => {
-                    let on = msg.wParam != 0;
-                    if on && hook.is_null() {
-                        hook = SetWindowsHookExW(
-                            WH_KEYBOARD_LL,
-                            Some(guard_proc),
-                            windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(null()),
-                            0,
-                        );
-                    } else if !on && !hook.is_null() {
-                        UnhookWindowsHookEx(hook);
-                        hook = null_mut();
-                    }
-                }
-                _ => {}
-            }
-        }
-    });
-    let _ = wait.recv_timeout(std::time::Duration::from_secs(2));
-}
-
-fn post(msg: u32, w: usize, l: isize) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
-    let t = INPUT_THREAD.load(Ordering::SeqCst);
-    if t != 0 {
-        unsafe { PostThreadMessageW(t, msg, w, l) };
-    }
-}
-
-/// Register the global shortcut: (modifiers, virtual key), or None for no shortcut.
-/// The answer comes back as `InputEvent::ShortcutTaken`.
-pub fn set_shortcut(key: Option<(u32, u32)>) {
-    let (mods, vk) = key.unwrap_or((0, 0));
-    post(MSG_SHORTCUT, mods as usize, vk as isize);
-}
-
-/// Turn the paste guard on or off; `discord_limit` is the Discord limit in bytes (the
-/// user's Discord tier). Other chat apps use their own preset's limit.
-pub fn set_guard(on: bool, discord_limit: u64) {
-    GUARD_LIMIT.store(discord_limit, Ordering::SeqCst);
-    post(MSG_GUARD, on as usize, 0);
-}
-
-/// The chat app in front, and its limit in bytes.
-fn chat_in_front(
-    h: windows_sys::Win32::Foundation::HWND,
-) -> Option<(&'static str, kompacter_core::size::Preset)> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
-    let mut title = [0u16; 256];
-    let n = unsafe { GetWindowTextW(h, title.as_mut_ptr(), title.len() as i32) };
-    let title = String::from_utf16_lossy(&title[..n.max(0) as usize]);
-    let app = super::chat_app(&window_executable(h).unwrap_or_default(), &title)?;
-    let limit = match app {
-        "discord" => kompacter_core::size::Preset {
-            bytes: GUARD_LIMIT.load(Ordering::SeqCst),
-            media_bytes: None,
-            ..*kompacter_core::size::preset("discord")?
-        },
-        id => *kompacter_core::size::preset(id)?,
-    };
-    Some((app, limit))
-}
-
-/// The file name of the program that owns window `h` ("Discord.exe").
-fn window_executable(h: windows_sys::Win32::Foundation::HWND) -> Option<String> {
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
-    unsafe {
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(h, &mut pid);
-        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if p.is_null() {
-            return None;
-        }
-        let mut buf = [0u16; 512];
-        let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
-        CloseHandle(p);
-        if ok == 0 {
-            return None;
-        }
-        Path::new(&String::from_utf16_lossy(&buf[..len as usize]))
-            .file_name()
-            .map(|f| f.to_string_lossy().into_owned())
-    }
-}
-
-/// The files on the clipboard if any of them is over `limit` (else empty).
-fn too_big_on_clipboard(limit: kompacter_core::size::Preset) -> Vec<PathBuf> {
-    let seq = clipboard_seq();
-    let key = (limit.bytes, limit.media_bytes);
-    let mut seen = GUARD_SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((s, l, files)) = seen.as_ref() {
-        if *s == seq && *l == key {
-            return files.clone();
-        }
-    }
-    let files = clipboard_files();
-    let over = files
-        .iter()
-        .any(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > limit.limit_for(p)));
-    let files = if over { files } else { Vec::new() };
-    *seen = Some((seq, key, files.clone()));
-    files
-}
-
-unsafe extern "system" fn guard_proc(code: i32, wp: usize, lp: isize) -> isize {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_V,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetForegroundWindow, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
-        WM_KEYDOWN, WM_SYSKEYDOWN,
-    };
-    unsafe {
-        if code == HC_ACTION as i32 && (wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize) {
-            let kb = &*(lp as *const KBDLLHOOKSTRUCT);
-            let down = |vk: u16| GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0;
-            if kb.vkCode == VK_V as u32
-                && kb.flags & LLKHF_INJECTED == 0
-                && down(VK_CONTROL)
-                && !down(VK_MENU)
-            {
-                let front = GetForegroundWindow();
-                let chat = if front.is_null() {
-                    None
-                } else {
-                    chat_in_front(front)
-                };
-                if let Some((app, limit)) = chat {
-                    let files = too_big_on_clipboard(limit);
-                    if !files.is_empty() {
-                        emit(InputEvent::Guard {
-                            files,
-                            target: super::PasteTarget::Window(front as isize),
-                            app,
-                        });
-                        return 1; // The chat app never sees this paste.
-                    }
-                }
-            }
-        }
-        CallNextHookEx(null_mut(), code, wp, lp)
-    }
-}
-
-/// Bring a window to the front (Kompacter is in front, so Windows allows it).
-pub fn focus_window(window: isize) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
-    unsafe { SetForegroundWindow(window as _) };
-}
-
-/// The window in front.
-pub fn foreground_window() -> isize {
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    unsafe { GetForegroundWindow() as isize }
-}
-
-/// Press Ctrl+V for the window in front (marked as injected, so the guard lets it by).
-pub fn send_paste() {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_V,
-    };
-    let key = |vk: u16, up: bool| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                wScan: 0,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
-    };
-    let keys = [
-        key(VK_CONTROL, false),
-        key(VK_V, false),
-        key(VK_V, true),
-        key(VK_CONTROL, true),
-    ];
-    unsafe {
-        SendInput(
-            keys.len() as u32,
-            keys.as_ptr(),
-            std::mem::size_of::<INPUT>() as i32,
-        );
-    }
 }
 
 /// Whether `path` is on a network share (a UNC path or a mapped drive), where
